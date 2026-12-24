@@ -1,0 +1,88 @@
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from backend.config import get_settings
+from backend.database import SessionLocal, init_db
+from backend.dependencies import APIError
+from backend.routers import dashboard, demo_profile, transactions
+from backend.schemas.common import HealthResponse
+from backend.seed import ensure_session_seeded
+
+settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    db = SessionLocal()
+    try:
+        ensure_session_seeded(db, "default_demo")
+    finally:
+        db.close()
+    yield
+
+
+app = FastAPI(
+    title="Kharcha API",
+    description="AI-powered Personal Financial Reality-Check Companion & Spending Coach",
+    version=settings.app_version,
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.exception_handler(APIError)
+async def api_error_handler(_request: Request, exc: APIError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error": exc.error, "message": exc.message},
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    errors = exc.errors()
+    if errors:
+        first = errors[0]
+        loc = ".".join(str(part) for part in first.get("loc", []) if part != "body")
+        msg = f"Invalid field '{loc}': {first.get('msg', 'validation failed')}" if loc else first.get("msg", "Validation error")
+    else:
+        msg = "Request validation failed."
+    return JSONResponse(
+        status_code=422,
+        content={"error": "VALIDATION_ERROR", "message": msg},
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(_request: Request, _exc: Exception) -> JSONResponse:
+    return JSONResponse(
+        status_code=500,
+        content={"error": "INTERNAL_ERROR", "message": "An unexpected server error occurred."},
+    )
+
+
+@app.get(f"{settings.api_prefix}/health", response_model=HealthResponse, tags=["Health"])
+def health_check() -> HealthResponse:
+    return HealthResponse(
+        status="ok",
+        service=settings.app_name,
+        version=settings.app_version,
+        sarvam_configured=settings.sarvam_configured,
+    )
+
+
+app.include_router(demo_profile.router, prefix=settings.api_prefix)
+app.include_router(dashboard.router, prefix=settings.api_prefix)
+app.include_router(transactions.router, prefix=settings.api_prefix)
