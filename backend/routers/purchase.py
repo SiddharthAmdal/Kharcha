@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timezone
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import ValidationError
@@ -12,7 +12,14 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from backend.database import get_db
 from backend.dependencies import APIError, get_session_id
-from backend.models import PurchaseAssessment, PurchaseOverride
+from backend.models import (
+    FixedCommitment,
+    PurchaseAssessment,
+    PurchaseOverride,
+    SavingsGoal,
+    Transaction,
+    UserProfile,
+)
 from backend.schemas.common import AccountType, Category, Recommendation, UrgencyLevel
 from backend.schemas.purchase import (
     AffordabilityMath,
@@ -26,7 +33,7 @@ from backend.schemas.purchase import (
 )
 from backend.services.finance_engine import compute_purchase_affordability, format_iso_utc
 from backend.services.pii_guard import scrub_pii
-from backend.services.sarvam_service import sarvam_service
+from backend.services.sarvam_service import SUPPORTED_LANGUAGES, sarvam_service
 
 router = APIRouter(prefix="/purchase", tags=["Impulse Purchase Engine"])
 
@@ -67,6 +74,9 @@ async def assess_purchase(
     account: AccountType = AccountType.BANK
     urgency: UrgencyLevel = UrgencyLevel.LOW
     notes: Optional[str] = None
+    requested_lang: Optional[str] = None
+    include_tts: bool = False
+    use_cloned_voice: bool = False
     ocr_fallback = False
 
     if "multipart/form-data" in content_type:
@@ -126,6 +136,18 @@ async def assess_purchase(
         if isinstance(raw_notes, str) and raw_notes.strip():
             notes = raw_notes.strip()[:500]
 
+        raw_lang = form.get("language_code")
+        if isinstance(raw_lang, str) and raw_lang.strip():
+            requested_lang = raw_lang.strip()
+
+        raw_tts = form.get("include_tts")
+        if isinstance(raw_tts, str) and raw_tts.strip().lower() in ("true", "1", "yes"):
+            include_tts = True
+
+        raw_clone = form.get("use_cloned_voice")
+        if isinstance(raw_clone, str) and raw_clone.strip().lower() in ("true", "1", "yes"):
+            use_cloned_voice = True
+
         if not item_name or amount is None or amount <= 0:
             raise APIError(
                 422,
@@ -152,6 +174,15 @@ async def assess_purchase(
         account = payload.account
         urgency = payload.urgency
         notes = payload.notes
+        requested_lang = payload.language_code
+        include_tts = payload.include_tts
+        use_cloned_voice = payload.use_cloned_voice
+
+    profile = db.query(UserProfile).filter(UserProfile.session_id == session_id).first()
+    effective_lang = requested_lang or (profile.preferred_language if profile else "en-IN")
+    if effective_lang not in SUPPORTED_LANGUAGES:
+        allowed = ", ".join(SUPPORTED_LANGUAGES.keys())
+        raise APIError(422, "VALIDATION_ERROR", f"Unsupported language_code '{effective_lang}'. Supported: [{allowed}].")
 
     affordability_dict = compute_purchase_affordability(
         db,
@@ -199,6 +230,44 @@ async def assess_purchase(
     db.add(record)
     db.commit()
 
+    translation_fallback = False
+    if effective_lang != "en-IN":
+        tr_head = sarvam_service.translate_text(explanation_dict["headline"], effective_lang)
+        tr_reas = sarvam_service.translate_text(explanation_dict["reasoning"], effective_lang)
+        tr_act = sarvam_service.translate_text(explanation_dict["suggested_action"], effective_lang)
+        explanation_dict = {
+            "headline": tr_head["translated_text"],
+            "reasoning": tr_reas["translated_text"],
+            "suggested_action": tr_act["translated_text"],
+        }
+        translation_fallback = (
+            tr_head["translation_fallback"]
+            or tr_reas["translation_fallback"]
+            or tr_act["translation_fallback"]
+        )
+
+    audio_base64: Optional[str] = None
+    audio_mime_type: Optional[str] = None
+    tts_available = False
+    voice_source: Optional[str] = None
+
+    should_speak = include_tts or (
+        bool(profile and profile.cloned_voice_id) and recommendation in (Recommendation.WAIT, Recommendation.AVOID)
+    )
+    if should_speak:
+        spoken_msg = f"{explanation_dict['headline']} {explanation_dict['suggested_action']}"
+        if profile and profile.cloned_voice_id and (use_cloned_voice or recommendation in (Recommendation.WAIT, Recommendation.AVOID)):
+            tts = sarvam_service.synthesize_cloned_speech(
+                spoken_msg, voice_id=profile.cloned_voice_id, language_code=effective_lang
+            )
+            voice_source = tts.get("voice_source")
+        else:
+            tts = sarvam_service.synthesize_speech(spoken_msg, language_code=effective_lang)
+            voice_source = "bulbul" if tts["tts_available"] else None
+        audio_base64 = tts["audio_base64"]
+        audio_mime_type = tts["audio_mime_type"]
+        tts_available = bool(tts["tts_available"])
+
     return PurchaseAssessResponse(
         assessment_id=assessment_id,
         input_source=input_source,  # type: ignore[arg-type]
@@ -216,6 +285,12 @@ async def assess_purchase(
         can_park_in_shield=True,
         requires_convince_me_gate=(recommendation != Recommendation.BUY),
         fallback_used=fallback_used,
+        language_code=effective_lang,
+        translation_fallback=translation_fallback,
+        audio_base64=audio_base64,
+        audio_mime_type=audio_mime_type,
+        tts_available=tts_available,
+        voice_source=voice_source,  # type: ignore[arg-type]
         created_at=format_iso_utc(now),
     )
 
@@ -245,9 +320,13 @@ async def override_purchase_assessment(
     if assessment is None:
         raise APIError(404, "NOT_FOUND", f"Purchase assessment '{assessment_id}' not found.")
 
+    profile = db.query(UserProfile).filter(UserProfile.session_id == session_id).first()
+
     content_type = (request.headers.get("content-type") or "").lower()
     user_transcript = ""
     include_tts = True
+    use_cloned_voice = False
+    requested_lang: Optional[str] = None
     detected_language = "en-IN"
 
     if "multipart/form-data" in content_type:
@@ -259,17 +338,50 @@ async def override_purchase_assessment(
         if isinstance(raw_tts, str) and raw_tts.strip().lower() in ("false", "0", "no"):
             include_tts = False
 
+        raw_clone = form.get("use_cloned_voice")
+        if isinstance(raw_clone, str) and raw_clone.strip().lower() in ("true", "1", "yes"):
+            use_cloned_voice = True
+
+        raw_lang = form.get("language_code")
+        if isinstance(raw_lang, str) and raw_lang.strip():
+            requested_lang = raw_lang.strip()
+
         if isinstance(audio_field, StarletteUploadFile):
             audio_bytes = await audio_field.read()
             if not audio_bytes:
                 raise APIError(422, "VALIDATION_ERROR", "Uploaded audio file is empty.")
             if len(audio_bytes) > MAX_AUDIO_BYTES:
                 raise APIError(422, "VALIDATION_ERROR", "Audio file exceeds maximum allowed size of 10 MB.")
-            stt = sarvam_service.transcribe_audio(
+
+            # Pull active goal names, commitment titles, and top merchant names from SQLite as Dictate keyterms
+            goal_terms = [
+                g.title
+                for g in db.query(SavingsGoal)
+                .filter(SavingsGoal.session_id == session_id, SavingsGoal.is_active.is_(True))
+                .all()
+            ]
+            commitment_terms = [
+                c.title
+                for c in db.query(FixedCommitment)
+                .filter(FixedCommitment.session_id == session_id)
+                .all()
+            ]
+            merchant_terms = [
+                t.merchant
+                for t in db.query(Transaction)
+                .filter(Transaction.session_id == session_id, Transaction.is_duplicate.is_(False))
+                .order_by(Transaction.date.desc())
+                .limit(10)
+                .all()
+            ]
+            vocab_terms: List[str] = list(dict.fromkeys([assessment.item_name] + goal_terms + commitment_terms + merchant_terms))
+
+            stt = sarvam_service.dictate_justification(
                 audio_bytes=audio_bytes,
                 filename=audio_field.filename or "override.webm",
                 content_type=audio_field.content_type or "audio/webm",
-                mode="codemix",
+                vocabulary_terms=vocab_terms,
+                language_code=requested_lang or (profile.preferred_language if profile else None),
             )
             user_transcript = stt["transcript"]
             detected_language = stt["detected_language"]
@@ -293,6 +405,13 @@ async def override_purchase_assessment(
 
         user_transcript = scrub_pii(payload.reason_text.strip())
         include_tts = payload.include_tts
+        use_cloned_voice = payload.use_cloned_voice
+        requested_lang = payload.language_code
+
+    effective_lang = requested_lang or (profile.preferred_language if profile else "en-IN")
+    if effective_lang not in SUPPORTED_LANGUAGES:
+        allowed = ", ".join(SUPPORTED_LANGUAGES.keys())
+        raise APIError(422, "VALIDATION_ERROR", f"Unsupported language_code '{effective_lang}'. Supported: [{allowed}].")
 
     affordability_math = json.loads(assessment.affordability_math_json)
     assessment_context = {
@@ -327,12 +446,27 @@ async def override_purchase_assessment(
     db.add(override_row)
     db.commit()
 
+    coach_text = evaluation["coach_response"]
+    translation_fallback = False
+    if effective_lang != "en-IN":
+        tr = sarvam_service.translate_text(coach_text, effective_lang)
+        coach_text = tr["translated_text"]
+        translation_fallback = tr["translation_fallback"]
+
     audio_base64: Optional[str] = None
     audio_mime_type: Optional[str] = None
     tts_available = False
+    voice_source: Optional[str] = None
     if include_tts:
-        tts_lang = "hi-IN" if detected_language.startswith("hi") else "en-IN"
-        tts = sarvam_service.synthesize_speech(evaluation["coach_response"], language_code=tts_lang)
+        if profile and profile.cloned_voice_id and (use_cloned_voice or evaluation["gate_outcome"] != "OVERRIDE_GRANTED"):
+            tts = sarvam_service.synthesize_cloned_speech(
+                coach_text, voice_id=profile.cloned_voice_id, language_code=effective_lang
+            )
+            voice_source = tts.get("voice_source")
+        else:
+            tts_lang = effective_lang if effective_lang != "en-IN" else ("hi-IN" if detected_language.startswith("hi") else "en-IN")
+            tts = sarvam_service.synthesize_speech(coach_text, language_code=tts_lang)
+            voice_source = "bulbul" if tts["tts_available"] else None
         audio_base64 = tts["audio_base64"]
         audio_mime_type = tts["audio_mime_type"]
         tts_available = bool(tts["tts_available"])
@@ -347,9 +481,12 @@ async def override_purchase_assessment(
             updated_probabilities=evaluation["updated_probabilities"],
             gate_outcome=evaluation["gate_outcome"],
         ),
-        coach_response=evaluation["coach_response"],
+        coach_response=coach_text,
         audio_base64=audio_base64,
         audio_mime_type=audio_mime_type,
         tts_available=tts_available,
+        voice_source=voice_source,  # type: ignore[arg-type]
+        language_code=effective_lang,
+        translation_fallback=translation_fallback,
         fallback_used=bool(evaluation["fallback_used"]),
     )

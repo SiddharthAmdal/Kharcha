@@ -1,6 +1,6 @@
 from collections.abc import Generator
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from backend.config import get_settings
@@ -35,3 +35,23 @@ def init_db() -> None:
     import backend.models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+
+    # Lightweight idempotent column migration for existing SQLite kharcha.db
+    if settings.database_url.startswith("sqlite"):
+        with engine.begin() as conn:
+            cols = {
+                row[1]
+                for row in conn.execute(text("PRAGMA table_info(user_profiles)")).fetchall()
+            }
+            if "preferred_language" not in cols:
+                conn.execute(
+                    text("ALTER TABLE user_profiles ADD COLUMN preferred_language VARCHAR(16) NOT NULL DEFAULT 'en-IN'")
+                )
+            if "cloned_voice_id" not in cols:
+                conn.execute(
+                    text("ALTER TABLE user_profiles ADD COLUMN cloned_voice_id VARCHAR(128)")
+                )
+            if "cloned_voice_name" not in cols:
+                conn.execute(
+                    text("ALTER TABLE user_profiles ADD COLUMN cloned_voice_name VARCHAR(120)")
+                )

@@ -14,6 +14,9 @@ class PurchaseAssessRequest(BaseModel):
     account: AccountType = AccountType.BANK
     urgency: UrgencyLevel = UrgencyLevel.LOW
     notes: Optional[str] = Field(default=None, max_length=500)
+    language_code: Optional[str] = Field(default=None, min_length=2, max_length=16)
+    include_tts: bool = False
+    use_cloned_voice: bool = False
 
 
 class PurchaseItemSummary(BaseModel):
@@ -57,12 +60,20 @@ class PurchaseAssessResponse(BaseModel):
     can_park_in_shield: bool
     requires_convince_me_gate: bool
     fallback_used: bool
+    language_code: str = "en-IN"
+    translation_fallback: bool = False
+    audio_base64: Optional[str] = None
+    audio_mime_type: Optional[str] = None
+    tts_available: bool = False
+    voice_source: Optional[Literal["bulbul", "cloned_voice"]] = None
     created_at: str
 
 
 class PurchaseOverrideRequest(BaseModel):
     reason_text: str = Field(..., min_length=1, max_length=1500)
     include_tts: bool = True
+    language_code: Optional[str] = Field(default=None, min_length=2, max_length=16)
+    use_cloned_voice: bool = False
 
 
 class ExcuseEvaluation(BaseModel):
@@ -81,4 +92,7 @@ class PurchaseOverrideResponse(BaseModel):
     audio_base64: Optional[str] = None
     audio_mime_type: Optional[str] = None
     tts_available: bool
+    voice_source: Optional[Literal["bulbul", "cloned_voice"]] = None
+    language_code: str = "en-IN"
+    translation_fallback: bool = False
     fallback_used: bool

@@ -1,5 +1,7 @@
 from datetime import date, datetime, timezone
 
+from typing import Optional
+
 from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -21,6 +23,9 @@ class UserProfile(Base):
     cycle_start_day: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     opening_bank_balance: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     opening_cash_balance: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    preferred_language: Mapped[str] = mapped_column(String(16), default="en-IN", nullable=False)
+    cloned_voice_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    cloned_voice_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False

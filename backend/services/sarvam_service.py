@@ -22,10 +22,41 @@ PRISM_TIMEOUT_SECONDS = 8
 CHAT_TIMEOUT_SECONDS = 15
 STT_TIMEOUT_SECONDS = 15
 TTS_TIMEOUT_SECONDS = 12
+TRANSLATE_TIMEOUT_SECONDS = 10
+CLONE_TIMEOUT_SECONDS = 15
 VISION_TOTAL_TIMEOUT_SECONDS = 15.0
 VISION_POLL_INTERVAL_SECONDS = 0.5
 DEFAULT_TTS_SPEAKER = "shubh_enhi_companion"
 MAX_TTS_CHARS = 2500
+MAX_TRANSLATE_CHUNK_CHARS = 950
+
+SUPPORTED_LANGUAGES: Dict[str, Dict[str, str]] = {
+    "en-IN": {"code": "en-IN", "name": "English (India)", "native_name": "English"},
+    "hi-IN": {"code": "hi-IN", "name": "Hindi", "native_name": "हिन्दी"},
+    "ta-IN": {"code": "ta-IN", "name": "Tamil", "native_name": "தமிழ்"},
+    "te-IN": {"code": "te-IN", "name": "Telugu", "native_name": "తెలుగు"},
+    "kn-IN": {"code": "kn-IN", "name": "Kannada", "native_name": "ಕನ್ನಡ"},
+    "ml-IN": {"code": "ml-IN", "name": "Malayalam", "native_name": "മലയാളം"},
+    "mr-IN": {"code": "mr-IN", "name": "Marathi", "native_name": "मराठी"},
+    "bn-IN": {"code": "bn-IN", "name": "Bengali", "native_name": "বাংলা"},
+    "gu-IN": {"code": "gu-IN", "name": "Gujarati", "native_name": "ગુજરાતી"},
+    "pa-IN": {"code": "pa-IN", "name": "Punjabi", "native_name": "ਪੰਜਾਬੀ"},
+    "od-IN": {"code": "od-IN", "name": "Odia", "native_name": "ଓଡ଼ିଆ"},
+}
+
+LANGUAGE_TTS_SPEAKER_MAP: Dict[str, str] = {
+    "en-IN": "shubh_enhi_companion",
+    "hi-IN": "shubh_enhi_companion",
+    "bn-IN": "arnab_bn_conversation",
+    "gu-IN": "bhavik_gu_conversation",
+    "kn-IN": "chaitra_kn_conversation",
+    "ml-IN": "anagha_ml_companion",
+    "mr-IN": "ishita_mr_conversational",
+    "od-IN": "debasish_or_narration",
+    "pa-IN": "anand_pa_conversation",
+    "ta-IN": "gokul_ta_narration",
+    "te-IN": "kavitha_te_conversation",
+}
 
 PRISM_TYPE_CRITERIA: Dict[str, str] = {
     TransactionType.EXPENSE.value: "Regular purchase or spend on goods, food, transport, shopping, or services",
@@ -940,8 +971,8 @@ class SarvamService:
                 "fallback_used": True,
             }
 
-        lang = language_code if language_code in ("en-IN", "hi-IN") else "en-IN"
-        chosen_speaker = speaker or DEFAULT_TTS_SPEAKER
+        lang = language_code if language_code in SUPPORTED_LANGUAGES else "en-IN"
+        chosen_speaker = speaker or LANGUAGE_TTS_SPEAKER_MAP.get(lang, DEFAULT_TTS_SPEAKER)
         spoken_text = clean_text[:MAX_TTS_CHARS]
 
         try:
@@ -1480,6 +1511,362 @@ class SarvamService:
             logger.warning("sarvam-105b-conversations assistant reply failed; using grounded fallback (%s)", type(exc).__name__)
 
         return self._fallback_assistant_reply(cleaned_query, sql_context)
+
+    # ------------------------------------------------------------------
+    # Multi-Model Expansion: Mayura Translate, Dictate, Token Factory, Voice Cloning
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _chunk_text(text: str, limit: int = MAX_TRANSLATE_CHUNK_CHARS) -> List[str]:
+        if len(text) <= limit:
+            return [text]
+        chunks: List[str] = []
+        remaining = text
+        while remaining:
+            if len(remaining) <= limit:
+                chunks.append(remaining)
+                break
+            split_at = remaining.rfind(". ", 0, limit)
+            if split_at <= 0:
+                split_at = remaining.rfind(" ", 0, limit)
+            if split_at <= 0:
+                split_at = limit
+            else:
+                split_at += 1
+            chunks.append(remaining[:split_at].strip())
+            remaining = remaining[split_at:].strip()
+        return [c for c in chunks if c]
+
+    def translate_text(
+        self,
+        text: str,
+        target_language_code: str,
+        source_language_code: str = "en-IN",
+    ) -> Dict[str, Any]:
+        """
+        Translate text into any of the 10 supported Indian languages via Mayura (10s timeout).
+        Chunks under 1,000 chars and degrades gracefully to original text on failure.
+        """
+        clean_text = (text or "").strip()
+        if not clean_text or target_language_code == source_language_code:
+            return {"translated_text": clean_text, "translation_fallback": False}
+
+        if target_language_code not in SUPPORTED_LANGUAGES:
+            return {"translated_text": clean_text, "translation_fallback": True}
+
+        client = self._get_client()
+        if client is None:
+            return {"translated_text": clean_text, "translation_fallback": True}
+
+        try:
+            translated_parts: List[str] = []
+            for chunk in self._chunk_text(clean_text, MAX_TRANSLATE_CHUNK_CHARS):
+                resp = client.text.translate(
+                    input=chunk,
+                    source_language_code=source_language_code,
+                    target_language_code=target_language_code,
+                    model="mayura:v1",
+                    mode="modern-colloquial",
+                    request_options={"timeout_in_seconds": TRANSLATE_TIMEOUT_SECONDS},
+                )
+                part = (getattr(resp, "translated_text", None) or "").strip()
+                if not part:
+                    raise ValueError("Empty translation returned")
+                translated_parts.append(part)
+            return {
+                "translated_text": " ".join(translated_parts).strip(),
+                "translation_fallback": False,
+            }
+        except Exception as exc:
+            logger.warning(
+                "Mayura translation to %s failed; returning source text (%s)",
+                target_language_code,
+                type(exc).__name__,
+            )
+            return {"translated_text": clean_text, "translation_fallback": True}
+
+    def dictate_justification(
+        self,
+        audio_bytes: bytes,
+        filename: str = "override.webm",
+        content_type: str = "audio/webm",
+        vocabulary_terms: Optional[List[str]] = None,
+        language_code: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Keyterm-aware voice transcription for 'Convince Me First' using Sarvam Dictate (15s timeout).
+        Processes audio strictly in-memory, scrubs PII, and falls back to Saaras v4 transcribe_audio on failure.
+        """
+        if not audio_bytes:
+            raise APIError(422, "VALIDATION_ERROR", "Uploaded audio file is empty.")
+
+        client = self._get_client()
+        if client is None:
+            raise APIError(
+                503,
+                "STT_UNAVAILABLE",
+                "Voice transcription is currently unavailable. Please type your justification instead.",
+            )
+
+        safe_name = filename or "override.webm"
+        safe_mime = content_type or "audio/webm"
+        clean_vocab = [
+            {"word": v.strip()[:80]}
+            for v in (vocabulary_terms or [])
+            if v and v.strip()
+        ][:25]
+
+        try:
+            kwargs: Dict[str, Any] = {
+                "file": (safe_name, io.BytesIO(audio_bytes), safe_mime),
+                "mode": "codemix",
+                "request_options": {"timeout_in_seconds": STT_TIMEOUT_SECONDS},
+            }
+            if language_code and language_code in SUPPORTED_LANGUAGES:
+                kwargs["language_code"] = language_code
+            if clean_vocab:
+                kwargs["vocabulary"] = clean_vocab
+
+            resp = client.dictate.transcribe(**kwargs)
+            raw_transcript = (
+                getattr(resp, "transcript", None)
+                or getattr(resp, "text", None)
+                or ""
+            ).strip()
+            detected_lang = getattr(resp, "language_code", None) or language_code or "en-IN"
+            cleaned = scrub_pii(raw_transcript).strip()
+            if cleaned:
+                return {
+                    "transcript": cleaned,
+                    "detected_language": detected_lang,
+                    "dictate_fallback": False,
+                }
+        except Exception as exc:
+            logger.warning("Sarvam Dictate failed; falling back to Saaras v4 (%s)", type(exc).__name__)
+
+        stt = self.transcribe_audio(
+            audio_bytes=audio_bytes,
+            filename=safe_name,
+            content_type=safe_mime,
+            language_code=language_code,
+            mode="codemix",
+        )
+        return {
+            "transcript": stt["transcript"],
+            "detected_language": stt["detected_language"],
+            "dictate_fallback": True,
+        }
+
+    @staticmethod
+    def _fallback_spending_roast(sql_context: Dict[str, Any], tone: str) -> Dict[str, Any]:
+        snap = sql_context["snapshot"]
+        cats = sql_context.get("category_breakdown") or []
+        top = cats[0] if cats else None
+        safe_amt = float(snap["safe_to_spend"])
+        total_avail = float(snap["total_available"])
+        spent = float(snap["total_spent_this_cycle"])
+
+        top_line = (
+            f"{str(top['category']).replace('_', ' ').title()} alone ate ₹{float(top['amount']):,.2f} "
+            f"({float(top['percentage_of_spend']):.1f}% of your ₹{spent:,.2f} spend)."
+            if top
+            else f"You have already spent ₹{spent:,.2f} this cycle."
+        )
+
+        if tone == "desi_mom":
+            roast = (
+                f"Beta, bank aur wallet mein ₹{total_avail:,.2f} dekh kar ameer mat samjho — "
+                f"bills aur goals ke baad sirf ₹{safe_amt:,.2f} Safe-to-Spend bacha hai! {top_line}"
+            )
+            cut = "Cook or eat mess meals for the next 5 days and pause all food delivery apps."
+        elif tone == "brutal_honest":
+            roast = (
+                f"Reality check: ₹{total_avail:,.2f} in the account is an illusion when ₹{snap['reserved_commitments']:,.2f} "
+                f"is already owed. Your real Safe-to-Spend is ₹{safe_amt:,.2f}. {top_line}"
+            )
+            cut = "Freeze all discretionary buys above ₹200 until your next allowance lands."
+        else:
+            roast = (
+                f"CA Audit Memo: Out of ₹{total_avail:,.2f} total available, ₹{snap['reserved_commitments']:,.2f} "
+                f"is committed liability and ₹{snap['emergency_reserve']:,.2f} is statutory reserve, leaving "
+                f"₹{safe_amt:,.2f} discretionary. {top_line}"
+            )
+            cut = "Cap daily discretionary spend at ₹{:.2f}/day and redirect savings to your Laptop goal.".format(
+                float(snap["safe_per_day"])
+            )
+
+        return {
+            "model_used": "deterministic-fallback",
+            "roast": roast,
+            "actionable_cut": cut,
+            "fallback_used": True,
+        }
+
+    def generate_spending_roast(
+        self,
+        sql_context: Dict[str, Any],
+        tone: str = "strict_ca",
+        model: str = "glm5.3-flash",
+    ) -> Dict[str, Any]:
+        """
+        Token Factory ('completions_v2') second-opinion spending roast grounded strictly in SQL snapshot.
+        """
+        client = self._get_client()
+        if client is None:
+            return self._fallback_spending_roast(sql_context, tone)
+
+        tone_persona = {
+            "strict_ca": "a strict Indian Chartered Accountant (CA) auditing a student's monthly ledger",
+            "desi_mom": "a caring but sharp Indian mom in Roman Hinglish calling out unnecessary spends",
+            "brutal_honest": "a brutally honest spending coach giving zero-sugarcoated financial truth",
+        }.get(tone, "a strict Indian Chartered Accountant")
+
+        system_prompt = (
+            f"You are {tone_persona}. Deliver a witty, memorable 2-3 sentence financial reality-check roast "
+            "and 1 concrete cutback.\n"
+            "STRICT RULES:\n"
+            "- Use ONLY exact rupee numbers from `sql_context`. NEVER invent or recalculate numbers.\n"
+            "- Write strictly in Roman script (English or Roman Hinglish, never Devanagari).\n"
+            '- Return STRICTLY JSON: {"roast": "<2-3 sentences>", "actionable_cut": "<1 concrete action>"}.'
+        )
+        try:
+            resp = client.chat.completions_v2(
+                model=model,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": json.dumps(sql_context, ensure_ascii=False)},
+                ],
+                max_tokens=1024,
+                temperature=0.4,
+                request_options={"timeout_in_seconds": CHAT_TIMEOUT_SECONDS},
+            )
+            content = resp.choices[0].message.content or ""
+            parsed = self._extract_json_object(content)
+            if (
+                parsed
+                and isinstance(parsed.get("roast"), str)
+                and isinstance(parsed.get("actionable_cut"), str)
+                and parsed["roast"].strip()
+            ):
+                return {
+                    "model_used": model,
+                    "roast": parsed["roast"].strip(),
+                    "actionable_cut": parsed["actionable_cut"].strip(),
+                    "fallback_used": False,
+                }
+        except Exception as exc:
+            logger.warning("Token Factory (%s) roast failed; using deterministic fallback (%s)", model, type(exc).__name__)
+
+        return self._fallback_spending_roast(sql_context, tone)
+
+    def create_cloned_voice(
+        self,
+        audio_bytes: bytes,
+        filename: str,
+        name: str,
+        language_code: str = "en-IN",
+    ) -> Dict[str, Any]:
+        """
+        Create an instant cloned voice via Content Studio (voice_cloning.create_voice) strictly in-memory.
+        """
+        if not audio_bytes:
+            raise APIError(422, "VALIDATION_ERROR", "Uploaded reference audio clip is empty.")
+
+        client = self._get_client()
+        if client is None:
+            raise APIError(
+                503,
+                "VOICE_CLONE_UNAVAILABLE",
+                "Sarvam Content Studio voice cloning is not configured on this server.",
+            )
+
+        lang = language_code if language_code in SUPPORTED_LANGUAGES else "en-IN"
+        safe_name = filename or "voice_sample.wav"
+
+        try:
+            resp = client.voice_cloning.create_voice(
+                file=(safe_name, io.BytesIO(audio_bytes)),
+                name=name.strip()[:80],
+                language=lang,
+                style="conversational",
+                remove_background_noise=True,
+                request_options={"timeout_in_seconds": CLONE_TIMEOUT_SECONDS},
+            )
+            data = getattr(resp, "data", None) or {}
+            voice_id = (
+                data.get("voice_id") or data.get("id")
+                if isinstance(data, dict)
+                else getattr(data, "voice_id", None) or getattr(data, "id", None)
+            )
+            if not voice_id:
+                raise ValueError("Missing voice_id in create_voice response")
+            return {
+                "voice_id": str(voice_id),
+                "voice_name": name.strip()[:80],
+                "language_code": lang,
+            }
+        except APIError:
+            raise
+        except Exception as exc:
+            logger.warning("voice_cloning.create_voice failed (%s)", type(exc).__name__)
+            raise APIError(
+                422,
+                "VOICE_CLONE_FAILED",
+                "Could not create cloned voice from this audio clip. Please use a clear 10-15s WAV/MP3 recording.",
+            ) from exc
+
+    def delete_cloned_voice(self, voice_id: str) -> None:
+        client = self._get_client()
+        if client is None or not voice_id:
+            return
+        try:
+            client.voice_cloning.delete_voice(
+                voice_id,
+                request_options={"timeout_in_seconds": CLONE_TIMEOUT_SECONDS},
+            )
+        except Exception as exc:
+            logger.warning("voice_cloning.delete_voice failed cleanly (%s)", type(exc).__name__)
+
+    def synthesize_cloned_speech(
+        self,
+        text: str,
+        voice_id: str,
+        language_code: str = "en-IN",
+    ) -> Dict[str, Any]:
+        """
+        Synthesize speech using a saved cloned voice_id (15s timeout).
+        Falls back seamlessly to bulbul:v4-flash synthesize_speech if cloning synthesis fails.
+        """
+        clean_text = (text or "").strip()
+        lang = language_code if language_code in SUPPORTED_LANGUAGES else "en-IN"
+        client = self._get_client()
+
+        if client is not None and voice_id and clean_text:
+            try:
+                resp = client.voice_cloning.convert(
+                    text=clean_text[:MAX_TTS_CHARS],
+                    voice_id=voice_id,
+                    language_code=lang,
+                    output_audio_codec="wav",
+                    request_options={"timeout_in_seconds": CLONE_TIMEOUT_SECONDS},
+                )
+                audio_b64 = getattr(resp, "audio_b64", None) or getattr(resp, "audio", None)
+                if isinstance(audio_b64, str) and audio_b64.strip():
+                    return {
+                        "audio_base64": audio_b64.strip(),
+                        "audio_mime_type": "audio/wav",
+                        "tts_available": True,
+                        "voice_source": "cloned_voice",
+                        "fallback_used": False,
+                    }
+            except Exception as exc:
+                logger.warning("Cloned voice synthesis failed; falling back to bulbul:v4-flash (%s)", type(exc).__name__)
+
+        bulbul = self.synthesize_speech(clean_text, language_code=lang)
+        return {
+            **bulbul,
+            "voice_source": "bulbul" if bulbul["tts_available"] else None,
+        }
 
 
 sarvam_service = SarvamService()
