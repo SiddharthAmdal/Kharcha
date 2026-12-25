@@ -1,3 +1,17 @@
+from backend.schemas.assistant import (
+    AssistantQueryRequest,
+    AssistantQueryResponse,
+    AssistantVoiceResponse,
+    ConversationTurn,
+)
+from backend.schemas.cash import (
+    CashCheckInConfirmRequest,
+    CashCheckInConfirmResponse,
+    CashCheckInItemInput,
+    CashCheckInParseRequest,
+    CashCheckInParseResponse,
+    ParsedCashItem,
+)
 from backend.schemas.common import (
     AccountType,
     Category,
@@ -48,10 +62,13 @@ from backend.schemas.profile import (
 )
 from backend.schemas.purchase import (
     AffordabilityMath,
+    ExcuseEvaluation,
     PurchaseAssessRequest,
     PurchaseAssessResponse,
     PurchaseExplanation,
     PurchaseItemSummary,
+    PurchaseOverrideRequest,
+    PurchaseOverrideResponse,
 )
 from backend.schemas.shield import (
     ShieldCreateRequest,

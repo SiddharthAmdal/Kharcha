@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Dict, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -58,3 +58,27 @@ class PurchaseAssessResponse(BaseModel):
     requires_convince_me_gate: bool
     fallback_used: bool
     created_at: str
+
+
+class PurchaseOverrideRequest(BaseModel):
+    reason_text: str = Field(..., min_length=1, max_length=1500)
+    include_tts: bool = True
+
+
+class ExcuseEvaluation(BaseModel):
+    justification_score: float = Field(..., ge=0.0, le=1.0)
+    detected_triggers: List[str]
+    updated_recommendation: Recommendation
+    updated_probabilities: Dict[str, float]
+    gate_outcome: Literal["OVERRIDE_GRANTED", "COOLDOWN_RECOMMENDED", "HARD_WARNING"]
+
+
+class PurchaseOverrideResponse(BaseModel):
+    assessment_id: str
+    user_transcript: str
+    excuse_evaluation: ExcuseEvaluation
+    coach_response: str
+    audio_base64: Optional[str] = None
+    audio_mime_type: Optional[str] = None
+    tts_available: bool
+    fallback_used: bool

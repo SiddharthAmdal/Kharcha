@@ -52,3 +52,24 @@ class ImpulseShieldItem(Base):
     cooling_off_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
+class PurchaseOverride(Base):
+    __tablename__ = "purchase_overrides"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_id: Mapped[str] = mapped_column(
+        String(128), ForeignKey("user_profiles.session_id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    assessment_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("purchase_assessments.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    user_transcript: Mapped[str] = mapped_column(Text, nullable=False)
+    justification_score: Mapped[float] = mapped_column(Float, nullable=False)
+    detected_triggers_json: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_recommendation: Mapped[str] = mapped_column(String(16), nullable=False)
+    updated_probabilities_json: Mapped[str] = mapped_column(Text, nullable=False)
+    gate_outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+    coach_response: Mapped[str] = mapped_column(Text, nullable=False)
+    fallback_used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
