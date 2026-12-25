@@ -8,14 +8,17 @@ from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.dependencies import APIError, get_session_id
+from backend.models import UserProfile
 from backend.schemas.assistant import (
     AssistantQueryRequest,
     AssistantQueryResponse,
+    AssistantRoastRequest,
+    AssistantRoastResponse,
     AssistantVoiceResponse,
     ConversationTurn,
 )
 from backend.services.finance_engine import build_dashboard_response
-from backend.services.sarvam_service import sarvam_service
+from backend.services.sarvam_service import SUPPORTED_LANGUAGES, sarvam_service
 
 router = APIRouter(prefix="/assistant", tags=["AI Financial Assistant"])
 
@@ -88,12 +91,24 @@ def _build_sql_grounding_context(db: Session, session_id: str) -> tuple[Dict[str
     return full_context, compact_snapshot
 
 
+def _resolve_language(db: Session, session_id: str, requested_lang: Optional[str]) -> str:
+    if requested_lang:
+        lang = requested_lang.strip()
+        if lang not in SUPPORTED_LANGUAGES:
+            allowed = ", ".join(SUPPORTED_LANGUAGES.keys())
+            raise APIError(422, "VALIDATION_ERROR", f"Unsupported language_code '{lang}'. Supported: [{allowed}].")
+        return lang
+    profile = db.query(UserProfile).filter(UserProfile.session_id == session_id).first()
+    return profile.preferred_language if profile else "en-IN"
+
+
 @router.post("/query", response_model=AssistantQueryResponse)
 def assistant_text_query(
     payload: AssistantQueryRequest,
     session_id: str = Depends(get_session_id),
     db: Session = Depends(get_db),
 ) -> AssistantQueryResponse:
+    effective_lang = _resolve_language(db, session_id, payload.language_code)
     full_context, compact_snapshot = _build_sql_grounding_context(db, session_id)
     history = [turn.model_dump() for turn in payload.conversation_history]
 
@@ -103,23 +118,32 @@ def assistant_text_query(
         recent_history=history,
     )
 
+    answer_text = reply["answer"]
+    translation_fallback = False
+    if effective_lang != "en-IN":
+        tr = sarvam_service.translate_text(answer_text, effective_lang)
+        answer_text = tr["translated_text"]
+        translation_fallback = tr["translation_fallback"]
+
     audio_base64: Optional[str] = None
     audio_mime_type: Optional[str] = None
     tts_available = False
     if payload.include_tts:
-        tts = sarvam_service.synthesize_speech(reply["answer"], language_code="en-IN")
+        tts = sarvam_service.synthesize_speech(answer_text, language_code=effective_lang)
         audio_base64 = tts["audio_base64"]
         audio_mime_type = tts["audio_mime_type"]
         tts_available = bool(tts["tts_available"])
 
     return AssistantQueryResponse(
         query=payload.query,
-        answer=reply["answer"],
+        answer=answer_text,
         audio_base64=audio_base64,
         audio_mime_type=audio_mime_type,
         tts_available=tts_available,
         suggested_followups=reply["suggested_followups"],
         data_snapshot_used=compact_snapshot,
+        language_code=effective_lang,
+        translation_fallback=translation_fallback,
         fallback_used=bool(reply["fallback_used"]),
     )
 
@@ -128,13 +152,15 @@ def assistant_text_query(
 async def assistant_voice_query(
     audio: UploadFile = File(...),
     conversation_history_json: Optional[str] = Form(default=None),
+    language_code: Optional[str] = Form(default=None),
     session_id: str = Depends(get_session_id),
     db: Session = Depends(get_db),
 ) -> AssistantVoiceResponse:
     """
     End-to-end voice assistant:
-      Saaras v4 (codemix STT in-memory) -> deterministic SQL grounding -> sarvam-105b-conversations -> Bulbul v4 Flash TTS.
+      Saaras v4 (codemix STT in-memory) -> deterministic SQL grounding -> sarvam-105b-conversations -> optional Mayura -> Bulbul v4 Flash TTS.
     """
+    effective_lang = _resolve_language(db, session_id, language_code)
     audio_bytes = await audio.read()
     if not audio_bytes:
         raise APIError(422, "VALIDATION_ERROR", "Uploaded audio file is empty.")
@@ -172,17 +198,86 @@ async def assistant_voice_query(
         recent_history=history,
     )
 
-    tts_lang = "hi-IN" if detected_language.startswith("hi") else "en-IN"
-    tts = sarvam_service.synthesize_speech(reply["answer"], language_code=tts_lang)
+    answer_text = reply["answer"]
+    translation_fallback = False
+    if effective_lang != "en-IN":
+        tr = sarvam_service.translate_text(answer_text, effective_lang)
+        answer_text = tr["translated_text"]
+        translation_fallback = tr["translation_fallback"]
+
+    tts_lang = effective_lang if effective_lang != "en-IN" else ("hi-IN" if detected_language.startswith("hi") else "en-IN")
+    tts = sarvam_service.synthesize_speech(answer_text, language_code=tts_lang)
 
     return AssistantVoiceResponse(
         transcript=transcript,
         detected_language=detected_language,
-        answer=reply["answer"],
+        answer=answer_text,
         audio_base64=tts["audio_base64"],
         audio_mime_type=tts["audio_mime_type"],
         tts_available=bool(tts["tts_available"]),
         suggested_followups=reply["suggested_followups"],
         data_snapshot_used=compact_snapshot,
+        language_code=effective_lang,
+        translation_fallback=translation_fallback,
         fallback_used=bool(reply["fallback_used"]),
+    )
+
+
+@router.post("/roast", response_model=AssistantRoastResponse)
+def assistant_spending_roast(
+    payload: AssistantRoastRequest,
+    session_id: str = Depends(get_session_id),
+    db: Session = Depends(get_db),
+) -> AssistantRoastResponse:
+    """
+    Token Factory ('glm5.3-flash') second-opinion spending roast grounded strictly in live SQLite snapshot.
+    Supports optional Mayura translation + Bulbul/cloned-voice TTS.
+    """
+    effective_lang = _resolve_language(db, session_id, payload.language_code)
+    full_context, compact_snapshot = _build_sql_grounding_context(db, session_id)
+
+    roast_res = sarvam_service.generate_spending_roast(
+        sql_context=full_context,
+        tone=payload.tone,
+        model="glm5.3-flash",
+    )
+
+    roast_text = roast_res["roast"]
+    cut_text = roast_res["actionable_cut"]
+    translation_fallback = False
+    if effective_lang != "en-IN":
+        tr_r = sarvam_service.translate_text(roast_text, effective_lang)
+        tr_c = sarvam_service.translate_text(cut_text, effective_lang)
+        roast_text = tr_r["translated_text"]
+        cut_text = tr_c["translated_text"]
+        translation_fallback = tr_r["translation_fallback"] or tr_c["translation_fallback"]
+
+    audio_base64: Optional[str] = None
+    audio_mime_type: Optional[str] = None
+    tts_available = False
+    if payload.include_tts:
+        profile = db.query(UserProfile).filter(UserProfile.session_id == session_id).first()
+        spoken = f"{roast_text} {cut_text}"
+        if profile and profile.cloned_voice_id and payload.tone == "desi_mom":
+            tts = sarvam_service.synthesize_cloned_speech(
+                spoken, voice_id=profile.cloned_voice_id, language_code=effective_lang
+            )
+        else:
+            tts = sarvam_service.synthesize_speech(spoken, language_code=effective_lang)
+        audio_base64 = tts["audio_base64"]
+        audio_mime_type = tts["audio_mime_type"]
+        tts_available = bool(tts["tts_available"])
+
+    return AssistantRoastResponse(
+        tone=payload.tone,
+        model_used=roast_res["model_used"],
+        roast=roast_text,
+        actionable_cut=cut_text,
+        audio_base64=audio_base64,
+        audio_mime_type=audio_mime_type,
+        tts_available=tts_available,
+        data_snapshot_used=compact_snapshot,
+        language_code=effective_lang,
+        translation_fallback=translation_fallback,
+        fallback_used=bool(roast_res["fallback_used"]),
     )

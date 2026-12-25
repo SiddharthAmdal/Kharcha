@@ -10,11 +10,16 @@ from backend.schemas.common import Category
 from backend.schemas.profile import (
     DemoResetResponse,
     FixedCommitmentResponse,
+    LanguageListResponse,
+    LanguageOption,
+    LanguageUpdateRequest,
+    LanguageUpdateResponse,
     ProfileResponse,
     ProfileUpdateRequest,
 )
 from backend.seed import DEMO_PERSONA_DISPLAY, reset_and_seed_session
 from backend.services.finance_engine import compute_financial_snapshot
+from backend.services.sarvam_service import SUPPORTED_LANGUAGES
 
 router = APIRouter(tags=["Demo & Profile"])
 
@@ -35,6 +40,9 @@ def _serialize_profile(db: Session, profile: UserProfile) -> ProfileResponse:
         cycle_start_day=profile.cycle_start_day,
         opening_bank_balance=round(float(profile.opening_bank_balance), 2),
         opening_cash_balance=round(float(profile.opening_cash_balance), 2),
+        preferred_language=profile.preferred_language,
+        cloned_voice_id=profile.cloned_voice_id,
+        cloned_voice_name=profile.cloned_voice_name,
         commitments=[
             FixedCommitmentResponse(
                 id=c.id,
@@ -130,3 +138,37 @@ def update_profile(
     db.commit()
     db.refresh(profile)
     return _serialize_profile(db, profile)
+
+
+@router.get("/languages", response_model=LanguageListResponse)
+def list_supported_languages() -> LanguageListResponse:
+    return LanguageListResponse(
+        default_language="en-IN",
+        languages=[LanguageOption(**lang) for lang in SUPPORTED_LANGUAGES.values()],
+    )
+
+
+@router.patch("/profile/language", response_model=LanguageUpdateResponse)
+def update_preferred_language(
+    payload: LanguageUpdateRequest,
+    session_id: str = Depends(get_session_id),
+    db: Session = Depends(get_db),
+) -> LanguageUpdateResponse:
+    lang_code = payload.preferred_language.strip()
+    if lang_code not in SUPPORTED_LANGUAGES:
+        allowed = ", ".join(SUPPORTED_LANGUAGES.keys())
+        raise APIError(
+            422,
+            "VALIDATION_ERROR",
+            f"Unsupported language_code '{lang_code}'. Supported: [{allowed}].",
+        )
+    profile = db.query(UserProfile).filter(UserProfile.session_id == session_id).first()
+    if profile is None:
+        raise APIError(404, "NOT_FOUND", "User profile not found.")
+    profile.preferred_language = lang_code
+    db.commit()
+    return LanguageUpdateResponse(
+        session_id=session_id,
+        preferred_language=lang_code,
+        language_name=SUPPORTED_LANGUAGES[lang_code]["name"],
+    )

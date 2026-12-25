@@ -18,6 +18,7 @@ from backend.routers import (
     purchase,
     shield,
     transactions,
+    voice_clone,
 )
 from backend.schemas.common import HealthResponse
 from backend.seed import ensure_session_seeded
@@ -102,3 +103,4 @@ app.include_router(purchase.router, prefix=settings.api_prefix)
 app.include_router(shield.router, prefix=settings.api_prefix)
 app.include_router(goals_simulate.router, prefix=settings.api_prefix)
 app.include_router(assistant.router, prefix=settings.api_prefix)
+app.include_router(voice_clone.router, prefix=settings.api_prefix)
