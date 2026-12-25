@@ -12,22 +12,27 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from backend.database import get_db
 from backend.dependencies import APIError, get_session_id
-from backend.models import PurchaseAssessment
+from backend.models import PurchaseAssessment, PurchaseOverride
 from backend.schemas.common import AccountType, Category, Recommendation, UrgencyLevel
 from backend.schemas.purchase import (
     AffordabilityMath,
+    ExcuseEvaluation,
     PurchaseAssessRequest,
     PurchaseAssessResponse,
     PurchaseExplanation,
     PurchaseItemSummary,
+    PurchaseOverrideRequest,
+    PurchaseOverrideResponse,
 )
 from backend.services.finance_engine import compute_purchase_affordability, format_iso_utc
+from backend.services.pii_guard import scrub_pii
 from backend.services.sarvam_service import sarvam_service
 
 router = APIRouter(prefix="/purchase", tags=["Impulse Purchase Engine"])
 
 ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg", "image/jpg", "image/webp"}
 MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
+MAX_AUDIO_BYTES = 10 * 1024 * 1024  # 10 MB
 
 
 def _parse_enum_or_422(enum_cls, raw_val: str, field_name: str):
@@ -212,4 +217,139 @@ async def assess_purchase(
         requires_convince_me_gate=(recommendation != Recommendation.BUY),
         fallback_used=fallback_used,
         created_at=format_iso_utc(now),
+    )
+
+
+@router.post("/{assessment_id}/override", response_model=PurchaseOverrideResponse)
+async def override_purchase_assessment(
+    assessment_id: str,
+    request: Request,
+    session_id: str = Depends(get_session_id),
+    db: Session = Depends(get_db),
+) -> PurchaseOverrideResponse:
+    """
+    'Convince Me First' voice/text override gate:
+      - Accepts application/json (reason_text) OR multipart/form-data (audio via Saaras v4 codemix in-memory, or reason_text).
+      - Re-evaluates via sarvam-prism + sarvam-105b-conversations grounded in deterministic affordability math.
+      - Persists PurchaseOverride record linked to assessment_id.
+      - Optionally attaches Bulbul v4 Flash spoken warning (graceful audio_base64=None on TTS failure).
+    """
+    assessment = (
+        db.query(PurchaseAssessment)
+        .filter(
+            PurchaseAssessment.id == assessment_id,
+            PurchaseAssessment.session_id == session_id,
+        )
+        .first()
+    )
+    if assessment is None:
+        raise APIError(404, "NOT_FOUND", f"Purchase assessment '{assessment_id}' not found.")
+
+    content_type = (request.headers.get("content-type") or "").lower()
+    user_transcript = ""
+    include_tts = True
+    detected_language = "en-IN"
+
+    if "multipart/form-data" in content_type:
+        form = await request.form()
+        audio_field = form.get("audio")
+        reason_field = form.get("reason_text")
+
+        raw_tts = form.get("include_tts")
+        if isinstance(raw_tts, str) and raw_tts.strip().lower() in ("false", "0", "no"):
+            include_tts = False
+
+        if isinstance(audio_field, StarletteUploadFile):
+            audio_bytes = await audio_field.read()
+            if not audio_bytes:
+                raise APIError(422, "VALIDATION_ERROR", "Uploaded audio file is empty.")
+            if len(audio_bytes) > MAX_AUDIO_BYTES:
+                raise APIError(422, "VALIDATION_ERROR", "Audio file exceeds maximum allowed size of 10 MB.")
+            stt = sarvam_service.transcribe_audio(
+                audio_bytes=audio_bytes,
+                filename=audio_field.filename or "override.webm",
+                content_type=audio_field.content_type or "audio/webm",
+                mode="codemix",
+            )
+            user_transcript = stt["transcript"]
+            detected_language = stt["detected_language"]
+        elif isinstance(reason_field, str) and reason_field.strip():
+            user_transcript = scrub_pii(reason_field.strip())
+        else:
+            raise APIError(422, "VALIDATION_ERROR", "Provide either an 'audio' recording or 'reason_text'.")
+    else:
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise APIError(422, "VALIDATION_ERROR", "Request body must be valid JSON or multipart/form-data.") from exc
+
+        try:
+            payload = PurchaseOverrideRequest.model_validate(body)
+        except ValidationError as exc:
+            first = exc.errors()[0] if exc.errors() else {}
+            loc = ".".join(str(p) for p in first.get("loc", []))
+            msg = f"Invalid field '{loc}': {first.get('msg', 'validation failed')}" if loc else "Validation error."
+            raise APIError(422, "VALIDATION_ERROR", msg) from exc
+
+        user_transcript = scrub_pii(payload.reason_text.strip())
+        include_tts = payload.include_tts
+
+    affordability_math = json.loads(assessment.affordability_math_json)
+    assessment_context = {
+        "item": {
+            "item_name": assessment.item_name,
+            "amount": round(float(assessment.amount), 2),
+            "category": assessment.category,
+            "account": assessment.account,
+            "urgency": assessment.urgency,
+        },
+        "initial_recommendation": assessment.recommendation,
+        "affordability_math": affordability_math,
+    }
+
+    evaluation = sarvam_service.evaluate_purchase_override(assessment_context, user_transcript)
+    updated_rec: Recommendation = evaluation["updated_recommendation"]
+
+    override_row = PurchaseOverride(
+        id=f"ovr_{uuid.uuid4().hex[:10]}",
+        session_id=session_id,
+        assessment_id=assessment.id,
+        user_transcript=user_transcript,
+        justification_score=float(evaluation["justification_score"]),
+        detected_triggers_json=json.dumps(evaluation["detected_triggers"]),
+        updated_recommendation=updated_rec.value,
+        updated_probabilities_json=json.dumps(evaluation["updated_probabilities"]),
+        gate_outcome=evaluation["gate_outcome"],
+        coach_response=evaluation["coach_response"],
+        fallback_used=bool(evaluation["fallback_used"]),
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(override_row)
+    db.commit()
+
+    audio_base64: Optional[str] = None
+    audio_mime_type: Optional[str] = None
+    tts_available = False
+    if include_tts:
+        tts_lang = "hi-IN" if detected_language.startswith("hi") else "en-IN"
+        tts = sarvam_service.synthesize_speech(evaluation["coach_response"], language_code=tts_lang)
+        audio_base64 = tts["audio_base64"]
+        audio_mime_type = tts["audio_mime_type"]
+        tts_available = bool(tts["tts_available"])
+
+    return PurchaseOverrideResponse(
+        assessment_id=assessment.id,
+        user_transcript=user_transcript,
+        excuse_evaluation=ExcuseEvaluation(
+            justification_score=evaluation["justification_score"],
+            detected_triggers=evaluation["detected_triggers"],
+            updated_recommendation=updated_rec,
+            updated_probabilities=evaluation["updated_probabilities"],
+            gate_outcome=evaluation["gate_outcome"],
+        ),
+        coach_response=evaluation["coach_response"],
+        audio_base64=audio_base64,
+        audio_mime_type=audio_mime_type,
+        tts_available=tts_available,
+        fallback_used=bool(evaluation["fallback_used"]),
     )

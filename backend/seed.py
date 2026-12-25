@@ -10,6 +10,7 @@ from backend.models import (
     FixedCommitment,
     ImpulseShieldItem,
     PurchaseAssessment,
+    PurchaseOverride,
     SavingsGoal,
     Transaction,
     UserProfile,
@@ -62,6 +63,7 @@ def reset_and_seed_session(
     y, m = today.year, today.month
 
     # Wipe only this session's records
+    db.query(PurchaseOverride).filter(PurchaseOverride.session_id == session_id).delete()
     db.query(ImpulseShieldItem).filter(ImpulseShieldItem.session_id == session_id).delete()
     db.query(PurchaseAssessment).filter(PurchaseAssessment.session_id == session_id).delete()
     db.query(Transaction).filter(Transaction.session_id == session_id).delete()

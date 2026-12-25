@@ -5,7 +5,7 @@ import json
 import logging
 import re
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from sarvamai import SarvamAI
@@ -20,8 +20,12 @@ logger = logging.getLogger("kharcha.sarvam")
 
 PRISM_TIMEOUT_SECONDS = 8
 CHAT_TIMEOUT_SECONDS = 15
+STT_TIMEOUT_SECONDS = 15
+TTS_TIMEOUT_SECONDS = 12
 VISION_TOTAL_TIMEOUT_SECONDS = 15.0
 VISION_POLL_INTERVAL_SECONDS = 0.5
+DEFAULT_TTS_SPEAKER = "shubh_enhi_companion"
+MAX_TTS_CHARS = 2500
 
 PRISM_TYPE_CRITERIA: Dict[str, str] = {
     TransactionType.EXPENSE.value: "Regular purchase or spend on goods, food, transport, shopping, or services",
@@ -847,6 +851,635 @@ class SarvamService:
             "explanation": explanation,
             "fallback_used": fallback_used,
         }
+
+    # ------------------------------------------------------------------
+    # Day 4: Voice (Saaras v4 STT, Bulbul v4 Flash TTS) & Conversational
+    # ------------------------------------------------------------------
+
+    def transcribe_audio(
+        self,
+        audio_bytes: bytes,
+        filename: str = "voice.webm",
+        content_type: str = "audio/webm",
+        language_code: Optional[str] = None,
+        mode: str = "codemix",
+    ) -> Dict[str, Any]:
+        """
+        Transcribe in-memory audio bytes using Saaras v4 (codemix mode for Hinglish/Indian English).
+        Always scrubs PII from transcript before returning. Raises 503 STT_UNAVAILABLE cleanly on failure.
+        """
+        if not audio_bytes:
+            raise APIError(422, "VALIDATION_ERROR", "Uploaded audio file is empty.")
+
+        client = self._get_client()
+        if client is None:
+            raise APIError(
+                503,
+                "STT_UNAVAILABLE",
+                "Voice transcription is currently unavailable. Please type your message instead.",
+            )
+
+        safe_name = filename or "voice.webm"
+        safe_mime = content_type or "audio/webm"
+        try:
+            resp = client.speech_to_text.transcribe(
+                file=(safe_name, io.BytesIO(audio_bytes), safe_mime),
+                model="saaras:v4",
+                mode=mode,
+                language_code=language_code or "unknown",
+                request_options={"timeout_in_seconds": STT_TIMEOUT_SECONDS},
+            )
+            raw_transcript = (getattr(resp, "transcript", None) or "").strip()
+            detected_lang = getattr(resp, "language_code", None) or "hi-en-codemix"
+        except Exception as exc:
+            logger.warning("Saaras v4 STT failed (%s)", type(exc).__name__)
+            raise APIError(
+                503,
+                "STT_UNAVAILABLE",
+                "Voice transcription service timed out or failed. Please type your message instead.",
+            ) from exc
+
+        cleaned_transcript = scrub_pii(raw_transcript).strip()
+        if not cleaned_transcript:
+            raise APIError(
+                422,
+                "VALIDATION_ERROR",
+                "Could not detect speech in the audio clip. Please speak clearly or type your message.",
+            )
+
+        return {
+            "transcript": cleaned_transcript,
+            "detected_language": detected_lang,
+        }
+
+    def synthesize_speech(
+        self,
+        text: str,
+        language_code: str = "en-IN",
+        speaker: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Synthesize concise spoken response using Bulbul v4 Flash (12s timeout).
+        Degrades gracefully to audio_base64=None, tts_available=False on any failure (never 500s).
+        """
+        clean_text = (text or "").strip()
+        if not clean_text:
+            return {
+                "audio_base64": None,
+                "audio_mime_type": None,
+                "tts_available": False,
+                "fallback_used": True,
+            }
+
+        client = self._get_client()
+        if client is None:
+            return {
+                "audio_base64": None,
+                "audio_mime_type": None,
+                "tts_available": False,
+                "fallback_used": True,
+            }
+
+        lang = language_code if language_code in ("en-IN", "hi-IN") else "en-IN"
+        chosen_speaker = speaker or DEFAULT_TTS_SPEAKER
+        spoken_text = clean_text[:MAX_TTS_CHARS]
+
+        try:
+            resp = client.text_to_speech.convert(
+                text=spoken_text,
+                language_code=lang,
+                speaker=chosen_speaker,
+                model="bulbul:v4-flash",
+                output_audio_codec="wav",
+                request_options={"timeout_in_seconds": TTS_TIMEOUT_SECONDS},
+            )
+            audios = getattr(resp, "audios", None) or []
+            if audios and isinstance(audios[0], str) and audios[0].strip():
+                return {
+                    "audio_base64": audios[0].strip(),
+                    "audio_mime_type": "audio/wav",
+                    "tts_available": True,
+                    "fallback_used": False,
+                }
+        except Exception as exc:
+            logger.warning("Bulbul v4 Flash TTS failed; returning text-only response (%s)", type(exc).__name__)
+
+        return {
+            "audio_base64": None,
+            "audio_mime_type": None,
+            "tts_available": False,
+            "fallback_used": True,
+        }
+
+    @staticmethod
+    def _fallback_parse_cash_checkin(text: str, ref_date: date) -> Dict[str, Any]:
+        """Deterministic Hinglish/English regex parser for multi-item cash check-in."""
+        lower = text.lower()
+        item_date = ref_date - timedelta(days=1) if ("kal" in lower or "yesterday" in lower) else ref_date
+
+        # Detect physical cash-on-hand count (e.g. "wallet mein 600 bacha hai" / "have 600 left")
+        actual_cash: Optional[float] = None
+        wallet_patterns = [
+            r"(?:wallet|pocket|purse|haath|hand|cash)\s+(?:mein|me|m|has|have|is)?\s*(?:abhi\s*)?(?:₹|rs\.?\s*)?([0-9]+(?:\.[0-9]{1,2})?)\s*(?:bacha|bache|left|remaining|hai|h)?",
+            r"(?:abhi|currently|left with)\s*(?:₹|rs\.?\s*)?([0-9]+(?:\.[0-9]{1,2})?)\s*(?:bacha|bache|left|remaining|in wallet|in pocket)",
+        ]
+        scrubbed_for_items = text
+        for pat in wallet_patterns:
+            m = re.search(pat, text, flags=re.IGNORECASE)
+            if m:
+                try:
+                    actual_cash = float(m.group(1))
+                    scrubbed_for_items = text[: m.start()] + " " + text[m.end() :]
+                    break
+                except ValueError:
+                    pass
+
+        # Split clauses by 'aur', 'and', ',', ';'
+        clauses = re.split(r"\b(?:aur|and|plus)\b|[,;]", scrubbed_for_items, flags=re.IGNORECASE)
+        items: List[Dict[str, Any]] = []
+        idx = 1
+        for clause in clauses:
+            c = clause.strip()
+            if not c:
+                continue
+            num_match = re.search(r"(?:₹|rs\.?\s*)?([0-9]+(?:\.[0-9]{1,2})?)", c, flags=re.IGNORECASE)
+            if not num_match:
+                continue
+            try:
+                amt = float(num_match.group(1))
+            except ValueError:
+                continue
+            if amt <= 0:
+                continue
+
+            c_lower = c.lower()
+            category = Category.OTHER
+            for keywords, cat, _canonical in _MERCHANT_CATEGORY_KEYWORDS:
+                if any(k in c_lower for k in keywords):
+                    category = cat
+                    break
+            if any(k in c_lower for k in ("samosa", "chai", "coffee", "snack", "lunch", "dinner", "breakfast", "juice")):
+                category = Category.FOOD_DINING
+            elif any(k in c_lower for k in ("auto", "rickshaw", "cab", "bus", "metro", "rapido")):
+                category = Category.TRANSPORT
+
+            merchant_words = re.sub(
+                r"\b(kal|aaj|shaam|subah|ko|mein|me|pe|par|gaya|gaye|hua|kharch|spent|paid|for|on|rs|inr|rupees|rupaye)\b",
+                " ",
+                c,
+                flags=re.IGNORECASE,
+            )
+            merchant_words = re.sub(r"[₹0-9.,]+", " ", merchant_words)
+            merchant_words = re.sub(r"\s+", " ", merchant_words).strip()
+            merchant = " ".join(w.capitalize() for w in merchant_words.split()[:4]) or "Cash Expense"
+
+            items.append(
+                {
+                    "temp_id": f"item_{idx}",
+                    "date": item_date.isoformat(),
+                    "type": TransactionType.EXPENSE.value,
+                    "category": category.value,
+                    "amount": round(amt, 2),
+                    "merchant": merchant,
+                    "description": c[:200],
+                    "confidence": 0.80,
+                }
+            )
+            idx += 1
+
+        return {
+            "parsed_items": items,
+            "detected_actual_cash_on_hand": round(actual_cash, 2) if actual_cash is not None else None,
+            "fallback_used": True,
+        }
+
+    def parse_cash_checkin(
+        self,
+        text: str,
+        reference_date: Optional[date] = None,
+    ) -> Dict[str, Any]:
+        """
+        Parse multi-item English/Hinglish cash check-in text into structured cash items
+        plus optional physical wallet cash count using sarvam-105b-conversations (with regex fallback).
+        """
+        ref_date = reference_date or datetime.now(timezone.utc).date()
+        cleaned_text = scrub_pii(text).strip()
+        client = self._get_client()
+        if client is None:
+            return self._fallback_parse_cash_checkin(cleaned_text, ref_date)
+
+        allowed_categories = ", ".join(c.value for c in Category)
+        system_prompt = (
+            "You extract cash expenses and optional remaining physical wallet cash from Indian English "
+            "or Roman-script Hinglish text.\n"
+            f"- Today's reference_date is {ref_date.isoformat()}. If user says 'kal'/'yesterday', use "
+            f"{(ref_date - timedelta(days=1)).isoformat()}.\n"
+            f"- Choose `category` strictly from: [{allowed_categories}].\n"
+            "- Keep all merchant/description strings in clean Roman English.\n"
+            "- If the user mentions how much cash is currently left in their wallet/pocket "
+            "(e.g., 'wallet mein 600 bacha hai'), put that number in `detected_actual_cash_on_hand` "
+            "and do NOT include it as an expense item.\n"
+            "- Return STRICTLY JSON:\n"
+            '{"items": [{"date": "YYYY-MM-DD", "type": "expense", "category": "<enum>", '
+            '"amount": <float>, "merchant": "<2-4 words>", "description": "<short note>", '
+            '"confidence": <0.0-1.0>}], "detected_actual_cash_on_hand": <float or null>}.'
+        )
+
+        try:
+            resp = client.chat.completions(
+                model="sarvam-105b-conversations",
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": cleaned_text[:2000]},
+                ],
+                reasoning_effort="low",
+                max_tokens=1024,
+                temperature=0.0,
+                request_options={"timeout_in_seconds": CHAT_TIMEOUT_SECONDS},
+            )
+            content = resp.choices[0].message.content or ""
+            parsed = self._extract_json_object(content)
+            if parsed and isinstance(parsed.get("items"), list):
+                normalized_items: List[Dict[str, Any]] = []
+                for idx, raw_item in enumerate(parsed["items"], start=1):
+                    if not isinstance(raw_item, dict):
+                        continue
+                    try:
+                        amt = float(raw_item.get("amount") or 0.0)
+                    except (TypeError, ValueError):
+                        continue
+                    if amt <= 0:
+                        continue
+                    raw_d = str(raw_item.get("date") or ref_date.isoformat())[:10]
+                    try:
+                        valid_date = date.fromisoformat(raw_d).isoformat()
+                    except ValueError:
+                        valid_date = ref_date.isoformat()
+                    try:
+                        cat_val = Category(str(raw_item.get("category") or "other").lower()).value
+                    except ValueError:
+                        cat_val = Category.OTHER.value
+                    try:
+                        t_val = TransactionType(str(raw_item.get("type") or "expense").lower()).value
+                    except ValueError:
+                        t_val = TransactionType.EXPENSE.value
+                    conf = max(0.0, min(1.0, float(raw_item.get("confidence", 0.9))))
+                    normalized_items.append(
+                        {
+                            "temp_id": f"item_{idx}",
+                            "date": valid_date,
+                            "type": t_val,
+                            "category": cat_val,
+                            "amount": round(amt, 2),
+                            "merchant": str(raw_item.get("merchant") or "Cash Expense").strip()[:120],
+                            "description": str(raw_item.get("description") or "").strip()[:250] or None,
+                            "confidence": round(conf, 4),
+                        }
+                    )
+
+                raw_actual = parsed.get("detected_actual_cash_on_hand")
+                actual_cash: Optional[float] = None
+                if raw_actual is not None:
+                    try:
+                        val = float(raw_actual)
+                        if val >= 0:
+                            actual_cash = round(val, 2)
+                    except (TypeError, ValueError):
+                        actual_cash = None
+
+                if normalized_items or actual_cash is not None:
+                    return {
+                        "parsed_items": normalized_items,
+                        "detected_actual_cash_on_hand": actual_cash,
+                        "fallback_used": False,
+                    }
+        except Exception as exc:
+            logger.warning("sarvam-105b-conversations cash parse failed; using regex fallback (%s)", type(exc).__name__)
+
+        return self._fallback_parse_cash_checkin(cleaned_text, ref_date)
+
+    @staticmethod
+    def _fallback_evaluate_override(
+        assessment_context: Dict[str, Any],
+        justification_text: str,
+    ) -> Dict[str, Any]:
+        lower = justification_text.lower()
+        math = assessment_context["affordability_math"]
+        amount = float(assessment_context["item"]["amount"])
+        safe_before = float(math["safe_to_spend_before"])
+        shortfall = float(math["shortfall_beyond_safe"])
+        touches_emergency = bool(math["touches_emergency_reserve"])
+        days_left = int(math["days_remaining_in_cycle"])
+
+        triggers: List[str] = []
+        if any(k in lower for k in ("sale", "offer", "discount", "khatam", "tonight", "deal", "flash")):
+            triggers.append("fomo_sale_urgency")
+        if any(k in lower for k in ("broken", "stopped", "kharab", "not working", "replace")):
+            triggers.append("partial_replacement_need")
+        if any(k in lower for k in ("medical", "emergency", "exam", "urgent", "hospital", "medicine")):
+            triggers.append("urgent_necessity")
+        if not triggers:
+            triggers.append("discretionary_justification")
+
+        if "urgent_necessity" in triggers and not touches_emergency:
+            score = 0.78
+            probs = {"BUY": 0.62, "WAIT": 0.28, "AVOID": 0.10}
+            rec = Recommendation.BUY
+            outcome = "OVERRIDE_GRANTED"
+            coach = (
+                f"This sounds like a genuine necessity. Spending ₹{amount:,.2f} leaves ₹{math['safe_to_spend_after']:,.2f} "
+                f"Safe-to-Spend for the next {days_left} days, so proceed carefully and trim discretionary spends."
+            )
+        elif touches_emergency:
+            score = 0.22
+            probs = {"BUY": 0.08, "WAIT": 0.30, "AVOID": 0.62}
+            rec = Recommendation.AVOID
+            outcome = "HARD_WARNING"
+            coach = (
+                f"Hold on — spending ₹{amount:,.2f} exceeds your ₹{safe_before:,.2f} Safe-to-Spend by ₹{shortfall:,.2f} "
+                f"and dips into your emergency reserve. Park it in the 48-Hour Impulse Shield instead."
+            )
+        else:
+            score = 0.42
+            probs = {"BUY": 0.215, "WAIT": 0.635, "AVOID": 0.150}
+            rec = Recommendation.WAIT
+            outcome = "COOLDOWN_RECOMMENDED"
+            coach = (
+                f"I hear you, and sales create real pressure — but spending ₹{amount:,.2f} right now still leaves "
+                f"₹{math['safe_to_spend_after']:,.2f} Safe-to-Spend for the next {days_left} days "
+                f"(shortfall of ₹{shortfall:,.2f}). Lock it in your 48-Hour Impulse Shield before deciding."
+            )
+
+        return {
+            "justification_score": round(score, 4),
+            "detected_triggers": triggers,
+            "updated_recommendation": rec,
+            "updated_probabilities": SarvamService._normalize_verdict_probabilities(probs),
+            "gate_outcome": outcome,
+            "coach_response": coach,
+            "fallback_used": True,
+        }
+
+    def evaluate_purchase_override(
+        self,
+        assessment_context: Dict[str, Any],
+        justification_text: str,
+    ) -> Dict[str, Any]:
+        """
+        'Convince Me First' override gate:
+          - sarvam-prism (8s timeout) -> re-scores verdict & justification strength
+          - sarvam-105b-conversations (15s timeout) -> grounded Roman English/Hinglish coach response
+          - Deterministic fallback on any error/timeout.
+        """
+        cleaned_reason = scrub_pii(justification_text).strip()
+        client = self._get_client()
+        if client is None:
+            return self._fallback_evaluate_override(assessment_context, cleaned_reason)
+
+        fallback_used = False
+        math = assessment_context["affordability_math"]
+        touches_emergency = bool(math["touches_emergency_reserve"])
+
+        # 1. Re-score via sarvam-prism
+        try:
+            prism_resp = client.decisions.create(
+                model="sarvam-prism",
+                state={
+                    "item": assessment_context["item"],
+                    "affordability_math": math,
+                    "initial_recommendation": assessment_context["initial_recommendation"],
+                    "user_justification": cleaned_reason,
+                },
+                questions={
+                    "updated_verdict": {
+                        "type": "choice",
+                        "criteria": PRISM_PURCHASE_CRITERIA,
+                    },
+                    "justification_strength": {
+                        "type": "score",
+                        "criteria": [
+                            "pure_impulse_fomo",
+                            "weak_rationalization",
+                            "mixed_need_and_want",
+                            "strong_practical_need",
+                            "true_urgent_necessity",
+                        ],
+                    },
+                },
+                request_options={"timeout_in_seconds": PRISM_TIMEOUT_SECONDS},
+            )
+            verdict_ans = prism_resp.answers.get("updated_verdict")
+            strength_ans = prism_resp.answers.get("justification_strength")
+            raw_probs = getattr(verdict_ans, "probabilities", None) if verdict_ans else None
+            if isinstance(raw_probs, dict) and raw_probs:
+                updated_probs = self._normalize_verdict_probabilities(raw_probs)
+                choice_str = getattr(verdict_ans, "choice", None)
+                updated_rec = (
+                    Recommendation(choice_str)
+                    if choice_str in ("BUY", "WAIT", "AVOID")
+                    else Recommendation(max(updated_probs, key=lambda k: updated_probs[k]))
+                )
+            else:
+                return self._fallback_evaluate_override(assessment_context, cleaned_reason)
+
+            raw_score = getattr(strength_ans, "score", 2.0) if strength_ans else 2.0
+            # Map 0..4 or 1..5 score cleanly into [0.0, 1.0]
+            justification_score = max(0.0, min(1.0, float(raw_score) / 4.0 if float(raw_score) <= 4.0 else float(raw_score) / 5.0))
+        except Exception as exc:
+            logger.warning("sarvam-prism override evaluation failed; using fallback (%s)", type(exc).__name__)
+            return self._fallback_evaluate_override(assessment_context, cleaned_reason)
+
+        if touches_emergency and updated_rec != Recommendation.BUY:
+            gate_outcome = "HARD_WARNING"
+        elif updated_rec == Recommendation.BUY and not touches_emergency:
+            gate_outcome = "OVERRIDE_GRANTED"
+        else:
+            gate_outcome = "COOLDOWN_RECOMMENDED"
+
+        # 2. Grounded coach rebuttal + trigger tags via sarvam-105b-conversations
+        coach_response: Optional[str] = None
+        detected_triggers: List[str] = []
+        try:
+            resp = client.chat.completions(
+                model="sarvam-105b-conversations",
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are Kharcha's 'Convince Me First' spending coach responding to a student trying to "
+                            "override a WAIT/AVOID purchase verdict. Write in empathetic, direct Roman English "
+                            "(no Devanagari script).\n"
+                            "STRICT RULES:\n"
+                            "- Use ONLY the exact rupee amounts in `affordability_math` and `item`. Never invent numbers.\n"
+                            "- Keep `coach_response` concise (2-3 sentences, ideal for TTS speech).\n"
+                            "- Return STRICTLY JSON:\n"
+                            '{"detected_triggers": ["<snake_case_tag>"], "coach_response": "<2-3 concise sentences>"}.'
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": json.dumps(
+                            {
+                                "item": assessment_context["item"],
+                                "affordability_math": math,
+                                "user_justification": cleaned_reason,
+                                "updated_recommendation": updated_rec.value,
+                                "gate_outcome": gate_outcome,
+                            },
+                            ensure_ascii=False,
+                        ),
+                    },
+                ],
+                reasoning_effort="low",
+                max_tokens=1024,
+                temperature=0.2,
+                request_options={"timeout_in_seconds": CHAT_TIMEOUT_SECONDS},
+            )
+            content = resp.choices[0].message.content or ""
+            parsed = self._extract_json_object(content)
+            if parsed and isinstance(parsed.get("coach_response"), str) and parsed["coach_response"].strip():
+                coach_response = parsed["coach_response"].strip()
+                raw_triggers = parsed.get("detected_triggers")
+                if isinstance(raw_triggers, list):
+                    detected_triggers = [str(t).strip()[:48] for t in raw_triggers if str(t).strip()][:5]
+            else:
+                fallback_used = True
+        except Exception as exc:
+            logger.warning("sarvam-105b-conversations override reply failed; using fallback (%s)", type(exc).__name__)
+            fallback_used = True
+
+        if not coach_response:
+            fb = self._fallback_evaluate_override(assessment_context, cleaned_reason)
+            coach_response = fb["coach_response"]
+            if not detected_triggers:
+                detected_triggers = fb["detected_triggers"]
+
+        return {
+            "justification_score": round(justification_score, 4),
+            "detected_triggers": detected_triggers or ["impulse_override_attempt"],
+            "updated_recommendation": updated_rec,
+            "updated_probabilities": updated_probs,
+            "gate_outcome": gate_outcome,
+            "coach_response": coach_response,
+            "fallback_used": fallback_used,
+        }
+
+    @staticmethod
+    def _fallback_assistant_reply(user_message: str, sql_context: Dict[str, Any]) -> Dict[str, Any]:
+        snap = sql_context["snapshot"]
+        cats = sql_context.get("category_breakdown") or []
+        shield = sql_context.get("shield_summary") or {}
+        lower = user_message.lower()
+
+        if any(k in lower for k in ("shield", "saved", "abandon", "impulse")):
+            answer = (
+                f"You have saved ₹{shield.get('total_saved_abandoned', 0.0):,.2f} across "
+                f"{shield.get('abandoned_count', 0)} abandoned items in your 48-Hour Impulse Shield, "
+                f"and currently have {shield.get('active_cooling_count', 0)} item(s) cooling off."
+            )
+        elif any(k in lower for k in ("category", "most", "where", "spent", "kharcha")) and cats:
+            top = cats[0]
+            cat_name = str(top["category"]).replace("_", " ").title()
+            answer = (
+                f"Your top spending category this cycle is {cat_name} at ₹{top['amount']:,.2f} "
+                f"({top['percentage_of_spend']:.1f}% of your ₹{snap['total_spent_this_cycle']:,.2f} net spend). "
+                f"Your remaining Safe-to-Spend is ₹{snap['safe_to_spend']:,.2f}."
+            )
+        else:
+            answer = (
+                f"You can safely spend ₹{snap['safe_per_week']:,.2f} this week "
+                f"(about ₹{snap['safe_per_day']:,.2f}/day across the remaining {snap['days_remaining_in_cycle']} days). "
+                f"While your bank and cash total ₹{snap['total_available']:,.2f}, "
+                f"₹{snap['reserved_commitments']:,.2f} is reserved for upcoming commitments, "
+                f"₹{snap['emergency_reserve']:,.2f} protects your emergency reserve, and "
+                f"₹{snap['pending_goal_contributions']:,.2f} is pledged toward your active goals."
+            )
+
+        return {
+            "answer": answer,
+            "suggested_followups": [
+                "Where did most of my money go this month?",
+                "How much have I saved in my 48-Hour Impulse Shield?",
+                "Can I afford a ₹2,500 purchase right now?",
+            ],
+            "fallback_used": True,
+        }
+
+    def generate_assistant_reply(
+        self,
+        user_message: str,
+        sql_context: Dict[str, Any],
+        recent_history: Optional[List[Dict[str, str]]] = None,
+    ) -> Dict[str, Any]:
+        """
+        SQL-grounded AI Financial Assistant using sarvam-105b-conversations (15s timeout).
+        Zero LLM arithmetic: every rupee figure MUST come from `sql_context`.
+        Always replies in Roman script (English or Roman Hinglish, never Devanagari).
+        """
+        cleaned_query = scrub_pii(user_message).strip()
+        client = self._get_client()
+        if client is None:
+            return self._fallback_assistant_reply(cleaned_query, sql_context)
+
+        system_prompt = (
+            "You are Kharcha, a helpful, concise personal financial reality-check companion for Indian students "
+            "and young professionals. You are NOT a SEBI investment advisor.\n"
+            "STRICT GROUNDING RULES:\n"
+            "1. Use ONLY the exact rupee numbers, categories, goals, commitments, and transactions present in "
+            "`sql_context`. NEVER calculate new totals or invent transactions.\n"
+            "2. Always distinguish total_available (bank + cash) from safe_to_spend when answering affordability questions.\n"
+            "3. Match the user's language (English or Roman-script Hinglish). NEVER output Devanagari script.\n"
+            "4. Keep `answer` crisp (2-4 sentences, friendly for voice playback).\n"
+            "5. Return STRICTLY JSON:\n"
+            '{"answer": "<grounded response>", "suggested_followups": ["<q1>", "<q2>", "<q3>"]}.'
+        )
+
+        messages: List[Dict[str, str]] = [
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "system",
+                "content": f"Authoritative SQL Financial Context:\n{json.dumps(sql_context, ensure_ascii=False)}",
+            },
+        ]
+        for turn in (recent_history or [])[-6:]:
+            role = turn.get("role")
+            content = (turn.get("content") or "").strip()
+            if role in ("user", "assistant") and content:
+                messages.append({"role": role, "content": scrub_pii(content)[:600]})
+
+        messages.append({"role": "user", "content": cleaned_query[:1000]})
+
+        try:
+            resp = client.chat.completions(
+                model="sarvam-105b-conversations",
+                messages=messages,
+                reasoning_effort="low",
+                max_tokens=1024,
+                temperature=0.2,
+                request_options={"timeout_in_seconds": CHAT_TIMEOUT_SECONDS},
+            )
+            content = resp.choices[0].message.content or ""
+            parsed = self._extract_json_object(content)
+            if parsed and isinstance(parsed.get("answer"), str) and parsed["answer"].strip():
+                raw_followups = parsed.get("suggested_followups")
+                followups = (
+                    [str(q).strip()[:140] for q in raw_followups if str(q).strip()][:3]
+                    if isinstance(raw_followups, list)
+                    else []
+                )
+                return {
+                    "answer": parsed["answer"].strip(),
+                    "suggested_followups": followups
+                    or [
+                        "Where did most of my money go this month?",
+                        "How much have I saved in my 48-Hour Impulse Shield?",
+                    ],
+                    "fallback_used": False,
+                }
+        except Exception as exc:
+            logger.warning("sarvam-105b-conversations assistant reply failed; using grounded fallback (%s)", type(exc).__name__)
+
+        return self._fallback_assistant_reply(cleaned_query, sql_context)
 
 
 sarvam_service = SarvamService()
