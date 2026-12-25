@@ -20,6 +20,15 @@ from backend.schemas.dashboard import (
     DashboardShieldSummary,
     SpendingTrendItem,
 )
+from backend.schemas.ingest import (
+    ExtractedReceiptData,
+    ReceiptIngestResponse,
+    RedactedStatementRow,
+    RedactionSummary,
+    SampleStatementResponse,
+    StatementIngestRequest,
+    StatementIngestResponse,
+)
 from backend.schemas.profile import (
     DemoResetResponse,
     FixedCommitmentInput,
