@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
+from backend.dependencies import APIError
 from backend.models import (
     FixedCommitment,
     ImpulseShieldItem,
@@ -21,6 +22,7 @@ from backend.schemas.common import (
     AccountType,
     Category,
     FinancialSnapshot,
+    ScenarioType,
     ShieldStatus,
     TransactionSource,
     TransactionType,
@@ -716,3 +718,371 @@ def build_dashboard_response(
         recent_transactions=recent_transactions,
         insights=insights,
     )
+
+
+def _find_goal_or_404(goals: List[SavingsGoal], goal_id: Optional[str]) -> Optional[SavingsGoal]:
+    if not goal_id:
+        return None
+    for g in goals:
+        if g.id == goal_id:
+            return g
+    raise APIError(404, "NOT_FOUND", f"Savings goal '{goal_id}' not found.")
+
+
+def _compute_net_category_totals_unrounded(raw: Dict[str, Any]) -> Dict[str, float]:
+    """Unrounded net spending per category for the current cycle."""
+    cycle_start: date = raw["cycle_start_date"]
+    cycle_end: date = raw["cycle_end_date"]
+    all_txns: List[Transaction] = raw["all_txns"]
+    txn_by_id: Dict[str, Transaction] = raw["txn_by_id"]
+
+    totals: Dict[str, float] = defaultdict(float)
+    for txn in all_txns:
+        if txn.is_duplicate or not (cycle_start <= txn.date <= cycle_end):
+            continue
+        if txn.type in (TransactionType.EXPENSE.value, TransactionType.BILL_PAYMENT.value):
+            totals[txn.category] += float(txn.amount)
+        elif txn.type == TransactionType.REFUND.value and txn.refund_of_id:
+            orig = txn_by_id.get(txn.refund_of_id)
+            if orig is not None:
+                totals[orig.category] -= float(txn.amount)
+    return {cat: max(0.0, amt) for cat, amt in totals.items()}
+
+
+def run_what_if_simulation(
+    db: Session,
+    session_id: str,
+    scenario_type: ScenarioType,
+    params: Dict[str, Any],
+    as_of: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """
+    100% deterministic Python What-If Financial Simulator.
+    NEVER mutates database state. Keeps all intermediate arithmetic unrounded
+    and rounds to 2 decimals (1 decimal for months) only upon serialization.
+    """
+    raw = _compute_raw_metrics(db, session_id, as_of=as_of)
+    safe_before: float = raw["safe_to_spend"]
+    safe_per_day_before: float = raw["safe_per_day"]
+    emergency_before: float = raw["emergency_reserve"]
+    pending_goals_before: float = raw["pending_goal_contributions"]
+    total_avail_before: float = raw["total_available"]
+    days_remaining: int = raw["days_remaining_in_cycle"]
+    monthly_allowance: float = raw["monthly_allowance"]
+    goals: List[SavingsGoal] = raw["goals"]
+
+    baseline_snapshot = {
+        "safe_to_spend": round(safe_before, 2),
+        "safe_per_day": round(safe_per_day_before, 2),
+        "emergency_reserve": round(emergency_before, 2),
+        "total_available": round(total_avail_before, 2),
+    }
+
+    if scenario_type == ScenarioType.PURCHASE_IMPACT:
+        amount = float(params.get("amount") or 0.0)
+        if amount <= 0:
+            raise APIError(422, "VALIDATION_ERROR", "params.amount must be greater than 0.")
+        item_name = str(params.get("item_name") or "Prospective Purchase")
+        goal = _find_goal_or_404(goals, params.get("goal_id"))
+
+        new_safe = max(0.0, safe_before - amount)
+        new_safe_per_day = new_safe / days_remaining
+        shortfall = max(0.0, amount - safe_before)
+        goal_pledge_hit = min(shortfall, pending_goals_before)
+        emergency_hit = max(0.0, amount - (safe_before + pending_goals_before))
+        emergency_remaining = max(0.0, emergency_before - emergency_hit)
+        emergency_intact = emergency_hit <= 0.0
+
+        goal_impact = None
+        timeline = []
+        if goal is not None:
+            remaining_goal = max(0.0, float(goal.target_amount) - float(goal.current_amount))
+            pledge = float(goal.monthly_pledge)
+            months_before = (remaining_goal / pledge) if pledge > 0 else 0.0
+            # Buying absorbs shortfall or reduces goal progress by goal_pledge_hit (or full amount if funded from goal)
+            effective_hit = goal_pledge_hit if goal_pledge_hit > 0 else min(amount, remaining_goal)
+            months_after = ((remaining_goal + effective_hit) / pledge) if pledge > 0 else 0.0
+            goal_impact = {
+                "goal_id": goal.id,
+                "goal_title": goal.title,
+                "months_before": round(months_before, 1),
+                "months_after": round(months_after, 1),
+                "months_delayed": round(max(0.0, months_after - months_before), 1),
+            }
+            for m in range(1, 7):
+                base_bal = min(float(goal.target_amount), float(goal.current_amount) + pledge * m)
+                sim_bal = min(
+                    float(goal.target_amount),
+                    max(0.0, float(goal.current_amount) + pledge * m - effective_hit),
+                )
+                timeline.append(
+                    {
+                        "month_index": m,
+                        "label": f"Month {m}",
+                        "baseline_goal_balance": round(base_bal, 2),
+                        "simulated_goal_balance": round(sim_bal, 2),
+                    }
+                )
+        else:
+            for m in range(1, 7):
+                timeline.append(
+                    {
+                        "month_index": m,
+                        "label": f"Month {m}",
+                        "baseline_safe_balance": round(safe_before * m, 2),
+                        "simulated_safe_balance": round(max(0.0, safe_before * m - amount), 2),
+                    }
+                )
+
+        projected = {
+            "item_name": item_name,
+            "purchase_amount": round(amount, 2),
+            "new_safe_to_spend": round(new_safe, 2),
+            "new_safe_per_day": round(new_safe_per_day, 2),
+            "shortfall_beyond_safe": round(shortfall, 2),
+            "goal_pledge_impact": round(goal_pledge_hit, 2),
+            "emergency_reserve_intact": emergency_intact,
+            "emergency_reserve_remaining": round(emergency_remaining, 2),
+            "goal_impact": goal_impact,
+        }
+        summary_text = (
+            f"Buying {item_name} for ₹{amount:,.2f} changes your Safe-to-Spend from "
+            f"₹{safe_before:,.2f} to ₹{new_safe:,.2f} (₹{new_safe_per_day:,.2f}/day)"
+            + (
+                f" and leaves your ₹{emergency_before:,.2f} emergency reserve intact."
+                if emergency_intact
+                else f" and reduces your emergency reserve to ₹{emergency_remaining:,.2f}."
+            )
+        )
+        return {
+            "scenario_type": scenario_type.value,
+            "baseline_snapshot": baseline_snapshot,
+            "projected": projected,
+            "timeline_projection": timeline,
+            "summary_text": summary_text,
+        }
+
+    if scenario_type == ScenarioType.SPENDING_REDUCTION:
+        cat_str = str(params.get("category") or Category.FOOD_DINING.value)
+        try:
+            category = Category(cat_str)
+        except ValueError as exc:
+            raise APIError(422, "VALIDATION_ERROR", f"Invalid category '{cat_str}'.") from exc
+
+        horizon_months = int(params.get("horizon_months") or 6)
+        if horizon_months < 1 or horizon_months > 60:
+            raise APIError(422, "VALIDATION_ERROR", "params.horizon_months must be between 1 and 60.")
+
+        cat_totals = _compute_net_category_totals_unrounded(raw)
+        baseline_cat_spend = cat_totals.get(category.value, 0.0)
+
+        reduction_amount_param = params.get("reduction_amount")
+        reduction_percent_param = params.get("reduction_percent")
+
+        if reduction_amount_param is not None:
+            monthly_savings = max(0.0, float(reduction_amount_param))
+            reduction_pct = (monthly_savings / baseline_cat_spend * 100.0) if baseline_cat_spend > 0 else 0.0
+        else:
+            reduction_pct = float(reduction_percent_param if reduction_percent_param is not None else 20.0)
+            if reduction_pct <= 0 or reduction_pct > 100:
+                raise APIError(422, "VALIDATION_ERROR", "params.reduction_percent must be in (0, 100].")
+            monthly_savings = baseline_cat_spend * (reduction_pct / 100.0)
+
+        cumulative_savings = monthly_savings * horizon_months
+        new_safe = safe_before + monthly_savings
+        new_safe_per_day = new_safe / days_remaining
+
+        goal = _find_goal_or_404(goals, params.get("redirect_to_goal_id"))
+        goal_impact = None
+        timeline = []
+
+        if goal is not None:
+            remaining_goal = max(0.0, float(goal.target_amount) - float(goal.current_amount))
+            pledge = float(goal.monthly_pledge)
+            months_before = (remaining_goal / pledge) if pledge > 0 else 0.0
+            new_pledge = pledge + monthly_savings
+            months_after = (remaining_goal / new_pledge) if new_pledge > 0 else 0.0
+            months_saved = max(0.0, months_before - months_after)
+            goal_impact = {
+                "goal_id": goal.id,
+                "goal_title": goal.title,
+                "months_before": round(months_before, 1),
+                "months_after": round(months_after, 1),
+                "months_saved": round(months_saved, 1),
+            }
+            for m in range(1, horizon_months + 1):
+                base_bal = min(float(goal.target_amount), float(goal.current_amount) + pledge * m)
+                sim_bal = min(float(goal.target_amount), float(goal.current_amount) + new_pledge * m)
+                timeline.append(
+                    {
+                        "month_index": m,
+                        "label": f"Month {m}",
+                        "baseline_goal_balance": round(base_bal, 2),
+                        "simulated_goal_balance": round(sim_bal, 2),
+                    }
+                )
+        else:
+            for m in range(1, horizon_months + 1):
+                timeline.append(
+                    {
+                        "month_index": m,
+                        "label": f"Month {m}",
+                        "cumulative_savings": round(monthly_savings * m, 2),
+                    }
+                )
+
+        projected = {
+            "category": category.value,
+            "baseline_category_spend": round(baseline_cat_spend, 2),
+            "reduction_percent": round(reduction_pct, 2),
+            "monthly_savings_unlocked": round(monthly_savings, 2),
+            "horizon_months": horizon_months,
+            "cumulative_savings": round(cumulative_savings, 2),
+            "new_safe_to_spend": round(new_safe, 2),
+            "new_safe_per_day": round(new_safe_per_day, 2),
+            "emergency_reserve_intact": True,
+            "emergency_reserve_remaining": round(emergency_before, 2),
+            "goal_impact": goal_impact,
+        }
+        cat_label = category.value.replace("_", " ").title()
+        goal_phrase = (
+            f" and helps you reach {goal.title} {round(goal_impact['months_saved'], 1)} months faster."
+            if goal_impact is not None
+            else "."
+        )
+        summary_text = (
+            f"Cutting {cat_label} by {round(reduction_pct, 1)}% saves ₹{monthly_savings:,.2f}/month "
+            f"(₹{cumulative_savings:,.2f} over {horizon_months} months){goal_phrase}"
+        )
+        return {
+            "scenario_type": scenario_type.value,
+            "baseline_snapshot": baseline_snapshot,
+            "projected": projected,
+            "timeline_projection": timeline,
+            "summary_text": summary_text,
+        }
+
+    if scenario_type == ScenarioType.UNEXPECTED_EXPENSE:
+        amount = float(params.get("amount") or 0.0)
+        if amount <= 0:
+            raise APIError(422, "VALIDATION_ERROR", "params.amount must be greater than 0.")
+        label = str(params.get("label") or "Unexpected Expense")
+
+        new_safe = max(0.0, safe_before - amount)
+        new_safe_per_day = new_safe / days_remaining
+        shortfall = max(0.0, amount - safe_before)
+        goal_pledge_hit = min(shortfall, pending_goals_before)
+        emergency_hit = max(0.0, amount - (safe_before + pending_goals_before))
+        emergency_remaining = max(0.0, emergency_before - emergency_hit)
+        deficit_beyond_emergency = max(0.0, emergency_hit - emergency_before)
+        emergency_intact = emergency_hit <= 0.0
+
+        # Months to rebuild emergency_hit at 10% of monthly allowance per month
+        monthly_rebuild = max(100.0, monthly_allowance * 0.10)
+        rebuild_months = (emergency_hit / monthly_rebuild) if emergency_hit > 0 else 0.0
+
+        timeline = []
+        for m in range(1, 7):
+            rebuilt = min(emergency_before, emergency_remaining + monthly_rebuild * m)
+            timeline.append(
+                {
+                    "month_index": m,
+                    "label": f"Month {m}",
+                    "emergency_reserve_balance": round(rebuilt, 2),
+                }
+            )
+
+        projected = {
+            "label": label,
+            "expense_amount": round(amount, 2),
+            "new_safe_to_spend": round(new_safe, 2),
+            "new_safe_per_day": round(new_safe_per_day, 2),
+            "shortfall_beyond_safe": round(shortfall, 2),
+            "goal_pledge_impact": round(goal_pledge_hit, 2),
+            "emergency_reserve_intact": emergency_intact,
+            "emergency_reserve_remaining": round(emergency_remaining, 2),
+            "deficit_beyond_emergency": round(deficit_beyond_emergency, 2),
+            "estimated_months_to_rebuild_emergency": round(rebuild_months, 1),
+        }
+        summary_text = (
+            f"An unexpected ₹{amount:,.2f} expense ({label}) leaves ₹{new_safe:,.2f} Safe-to-Spend "
+            f"(₹{new_safe_per_day:,.2f}/day) and ₹{emergency_remaining:,.2f} in your emergency reserve."
+        )
+        return {
+            "scenario_type": scenario_type.value,
+            "baseline_snapshot": baseline_snapshot,
+            "projected": projected,
+            "timeline_projection": timeline,
+            "summary_text": summary_text,
+        }
+
+    if scenario_type == ScenarioType.GOAL_PLAN:
+        goal = _find_goal_or_404(goals, params.get("goal_id"))
+        target_amount = float(
+            params.get("target_amount")
+            if params.get("target_amount") is not None
+            else (goal.target_amount if goal is not None else 0.0)
+        )
+        current_amount = float(
+            params.get("current_amount")
+            if params.get("current_amount") is not None
+            else (goal.current_amount if goal is not None else 0.0)
+        )
+        if target_amount <= 0:
+            raise APIError(422, "VALIDATION_ERROR", "params.target_amount must be greater than 0.")
+
+        target_months = int(params.get("target_months") or 12)
+        if target_months < 1 or target_months > 120:
+            raise APIError(422, "VALIDATION_ERROR", "params.target_months must be between 1 and 120.")
+
+        remaining = max(0.0, target_amount - current_amount)
+        required_monthly = remaining / target_months
+        required_weekly = required_monthly / 4.3333333333
+        pct_allowance = (required_monthly / monthly_allowance * 100.0) if monthly_allowance > 0 else 0.0
+        current_pledge = float(goal.monthly_pledge) if goal is not None else 0.0
+        extra_monthly_needed = max(0.0, required_monthly - current_pledge)
+        is_feasible = extra_monthly_needed <= safe_before
+
+        timeline = []
+        steps = min(target_months, 12)
+        for m in range(1, steps + 1):
+            base_bal = min(target_amount, current_amount + current_pledge * m)
+            sim_bal = min(target_amount, current_amount + required_monthly * m)
+            timeline.append(
+                {
+                    "month_index": m,
+                    "label": f"Month {m}",
+                    "baseline_goal_balance": round(base_bal, 2),
+                    "simulated_goal_balance": round(sim_bal, 2),
+                }
+            )
+
+        projected = {
+            "goal_id": goal.id if goal is not None else None,
+            "goal_title": goal.title if goal is not None else str(params.get("title") or "Savings Goal"),
+            "target_amount": round(target_amount, 2),
+            "current_amount": round(current_amount, 2),
+            "remaining_amount": round(remaining, 2),
+            "target_months": target_months,
+            "required_monthly_savings": round(required_monthly, 2),
+            "required_weekly_savings": round(required_weekly, 2),
+            "extra_monthly_needed": round(extra_monthly_needed, 2),
+            "pct_of_monthly_allowance": round(pct_allowance, 2),
+            "is_feasible_within_current_safe": is_feasible,
+            "emergency_reserve_intact": True,
+            "emergency_reserve_remaining": round(emergency_before, 2),
+        }
+        summary_text = (
+            f"To reach ₹{target_amount:,.2f} in {target_months} months (₹{remaining:,.2f} remaining), "
+            f"save ₹{required_monthly:,.2f}/month (₹{required_weekly:,.2f}/week, "
+            f"{round(pct_allowance, 1)}% of your monthly allowance)."
+        )
+        return {
+            "scenario_type": scenario_type.value,
+            "baseline_snapshot": baseline_snapshot,
+            "projected": projected,
+            "timeline_projection": timeline,
+            "summary_text": summary_text,
+        }
+
+    raise APIError(422, "VALIDATION_ERROR", f"Unsupported scenario_type '{scenario_type}'.")
