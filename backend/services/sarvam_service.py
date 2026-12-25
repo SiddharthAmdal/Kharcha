@@ -12,7 +12,7 @@ from sarvamai import SarvamAI
 
 from backend.config import get_settings
 from backend.dependencies import APIError
-from backend.schemas.common import AccountType, Category, TransactionType
+from backend.schemas.common import AccountType, Category, Recommendation, TransactionType
 from backend.schemas.ingest import ExtractedReceiptData
 from backend.services.pii_guard import scrub_pii
 
@@ -48,6 +48,12 @@ PRISM_CATEGORY_CRITERIA: Dict[str, str] = {
     Category.INCOME_ALLOWANCE.value: "Monthly allowance, stipend, salary, pocket money",
     Category.REFUND.value: "Refund or reversal credit",
     Category.OTHER.value: "Anything that does not clearly fit another category",
+}
+
+PRISM_PURCHASE_CRITERIA: Dict[str, str] = {
+    Recommendation.BUY.value: "Comfortable purchase within safe_to_spend that leaves healthy daily cushion and does not threaten goals or emergency reserve",
+    Recommendation.WAIT.value: "Purchase exceeds or nearly exhausts safe_to_spend, delays savings goals, or is a low-urgency want that benefits from a 48-hour cooling-off period",
+    Recommendation.AVOID.value: "Purchase breaches emergency reserve or reserved bill commitments, or is severely unaffordable for the current allowance cycle",
 }
 
 # Deterministic keyword maps for zero-crash fallbacks (RULES.md §6)
@@ -201,7 +207,7 @@ class SarvamService:
         """Clean a raw banking narration into a human-friendly merchant name using sarvam-105b."""
         try:
             resp = client.chat.completions(
-                model="sarvam-105b",
+                model="sarvam-105b-conversations",
                 messages=[
                     {
                         "role": "system",
@@ -217,7 +223,7 @@ class SarvamService:
                     },
                 ],
                 reasoning_effort="low",
-                max_tokens=512,
+                max_tokens=1024,
                 temperature=0.0,
                 request_options={"timeout_in_seconds": CHAT_TIMEOUT_SECONDS},
             )
@@ -487,7 +493,7 @@ class SarvamService:
         )
         try:
             resp = client.chat.completions(
-                model="sarvam-105b",
+                model="sarvam-105b-conversations",
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {
@@ -496,7 +502,7 @@ class SarvamService:
                     },
                 ],
                 reasoning_effort="low",
-                max_tokens=512,
+                max_tokens=1024,
                 temperature=0.0,
                 request_options={"timeout_in_seconds": CHAT_TIMEOUT_SECONDS},
             )
@@ -600,6 +606,247 @@ class SarvamService:
             raw_ocr_text_redacted=redacted_text[:1000],
         )
         return extracted, fallback_used
+
+    @staticmethod
+    def _normalize_verdict_probabilities(raw_probs: Dict[str, float]) -> Dict[str, float]:
+        """Normalize BUY/WAIT/AVOID probabilities to 4 decimals summing strictly to 1.0."""
+        keys = (Recommendation.BUY.value, Recommendation.WAIT.value, Recommendation.AVOID.value)
+        vals = {k: max(0.0, float(raw_probs.get(k, 0.0))) for k in keys}
+        total = sum(vals.values())
+        if total <= 0.0:
+            return {"BUY": 0.1, "WAIT": 0.7, "AVOID": 0.2}
+        norm = {k: round(vals[k] / total, 4) for k in keys}
+        # Adjust rounding drift on the highest-probability class so sum == 1.0 exactly
+        top_key = max(keys, key=lambda k: norm[k])
+        diff = round(1.0 - sum(norm.values()), 4)
+        norm[top_key] = round(norm[top_key] + diff, 4)
+        return norm
+
+    @staticmethod
+    def _fallback_purchase_probabilities(
+        item: Dict[str, Any],
+        affordability_math: Dict[str, Any],
+    ) -> Tuple[Recommendation, Dict[str, float]]:
+        amount = float(item["amount"])
+        urgency = str(item.get("urgency", "low")).lower()
+        safe_before = float(affordability_math["safe_to_spend_before"])
+        touches_emergency = bool(affordability_math["touches_emergency_reserve"])
+        exceeds_safe = bool(affordability_math["exceeds_safe_to_spend"])
+
+        if touches_emergency:
+            raw = {"BUY": 0.04, "WAIT": 0.24, "AVOID": 0.72}
+            if urgency == "high":
+                raw = {"BUY": 0.18, "WAIT": 0.48, "AVOID": 0.34}
+        elif exceeds_safe:
+            raw = {"BUY": 0.08, "WAIT": 0.68, "AVOID": 0.24}
+            if urgency == "high":
+                raw = {"BUY": 0.28, "WAIT": 0.54, "AVOID": 0.18}
+        else:
+            ratio = (amount / safe_before) if safe_before > 0 else 1.0
+            if ratio <= 0.35:
+                raw = {"BUY": 0.78, "WAIT": 0.17, "AVOID": 0.05}
+            elif ratio <= 0.70:
+                raw = {"BUY": 0.56, "WAIT": 0.34, "AVOID": 0.10}
+            else:
+                raw = {"BUY": 0.24, "WAIT": 0.58, "AVOID": 0.18}
+
+        probs = SarvamService._normalize_verdict_probabilities(raw)
+        rec = Recommendation(max(probs, key=lambda k: probs[k]))
+        return rec, probs
+
+    @staticmethod
+    def _fallback_purchase_explanation(
+        item: Dict[str, Any],
+        affordability_math: Dict[str, Any],
+        recommendation: Recommendation,
+    ) -> Dict[str, str]:
+        name = str(item["item_name"])
+        amount = float(item["amount"])
+        recorded_bal = float(affordability_math["recorded_account_balance"])
+        total_avail = float(affordability_math["total_available_before"])
+        safe_before = float(affordability_math["safe_to_spend_before"])
+        safe_after = float(affordability_math["safe_to_spend_after"])
+        shortfall = float(affordability_math["shortfall_beyond_safe"])
+        goal_delay = float(affordability_math["delays_goal_pledge_by"])
+        touches_emergency = bool(affordability_math["touches_emergency_reserve"])
+        days_left = int(affordability_math["days_remaining_in_cycle"])
+        per_day_after = float(affordability_math["safe_per_day_after"])
+
+        if recommendation == Recommendation.AVOID or touches_emergency:
+            headline = (
+                f"Skip for now — ₹{amount:,.2f} exceeds your ₹{safe_before:,.2f} Safe-to-Spend "
+                f"by ₹{shortfall:,.2f} and dips into your emergency reserve."
+            )
+            reasoning = (
+                f"Although your account shows ₹{recorded_bal:,.2f} (₹{total_avail:,.2f} total available), "
+                f"buying {name} for ₹{amount:,.2f} wipes out your ₹{safe_before:,.2f} Safe-to-Spend, "
+                f"leaves ₹0.00/day for the next {days_left} days, and breaches your protected reserve."
+            )
+            suggested_action = (
+                f"Park {name} in your 48-Hour Impulse Shield or wait {days_left} days for your next allowance cycle."
+            )
+        elif recommendation == Recommendation.WAIT:
+            goal_note = (
+                f" and eats ₹{goal_delay:,.2f} into your active savings goal pledge"
+                if goal_delay > 0
+                else ""
+            )
+            headline = (
+                f"Hold off — ₹{amount:,.2f} leaves ₹{safe_after:,.2f} Safe-to-Spend{goal_note}."
+            )
+            reasoning = (
+                f"Even though your account shows ₹{recorded_bal:,.2f} (₹{total_avail:,.2f} total available), "
+                f"your true Safe-to-Spend is ₹{safe_before:,.2f}. Buying {name} today leaves "
+                f"₹{per_day_after:,.2f}/day across the remaining {days_left} days"
+                f"{f' and underfunds your goal pledge by ₹{goal_delay:,.2f}' if goal_delay > 0 else ''}."
+            )
+            suggested_action = (
+                "Park this in your 48-Hour Impulse Shield to cool off before committing."
+            )
+        else:
+            headline = (
+                f"Looks affordable — ₹{amount:,.2f} fits within your ₹{safe_before:,.2f} Safe-to-Spend."
+            )
+            reasoning = (
+                f"After buying {name} for ₹{amount:,.2f}, you still keep ₹{safe_after:,.2f} Safe-to-Spend "
+                f"(₹{per_day_after:,.2f}/day for {days_left} days) with commitments, goals, and emergency reserve intact."
+            )
+            suggested_action = (
+                "You can proceed if you genuinely need it, or still park it in the 48-Hour Shield to double-check."
+            )
+
+        return {
+            "headline": headline,
+            "reasoning": reasoning,
+            "suggested_action": suggested_action,
+        }
+
+    def assess_purchase_decision(
+        self,
+        item: Dict[str, Any],
+        affordability_math: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """
+        Day 3 Impulse Purchase Reasoning Engine:
+          1. sarvam-prism (8s timeout) -> calibrated BUY/WAIT/AVOID probabilities summing to 1.0
+          2. sarvam-105b (reasoning_effort='low', max_tokens=512, 15s timeout) -> grounded explanation
+          3. Deterministic fallbacks (fallback_used=True) if any API call fails/times out.
+        """
+        client = self._get_client()
+        if client is None:
+            rec, probs = self._fallback_purchase_probabilities(item, affordability_math)
+            expl = self._fallback_purchase_explanation(item, affordability_math, rec)
+            return {
+                "recommendation": rec,
+                "probabilities": probs,
+                "explanation": expl,
+                "fallback_used": True,
+            }
+
+        fallback_used = False
+
+        # 1. Calibrated decision probabilities via sarvam-prism
+        try:
+            prism_resp = client.decisions.create(
+                model="sarvam-prism",
+                state={
+                    "item": item,
+                    "affordability_math": affordability_math,
+                },
+                questions={
+                    "verdict": {
+                        "type": "choice",
+                        "criteria": PRISM_PURCHASE_CRITERIA,
+                    }
+                },
+                request_options={"timeout_in_seconds": PRISM_TIMEOUT_SECONDS},
+            )
+            verdict_ans = prism_resp.answers.get("verdict")
+            raw_probs = getattr(verdict_ans, "probabilities", None) if verdict_ans else None
+            if isinstance(raw_probs, dict) and raw_probs:
+                probs = self._normalize_verdict_probabilities(raw_probs)
+                choice_str = getattr(verdict_ans, "choice", None)
+                rec = (
+                    Recommendation(choice_str)
+                    if choice_str in ("BUY", "WAIT", "AVOID")
+                    else Recommendation(max(probs, key=lambda k: probs[k]))
+                )
+            else:
+                rec, probs = self._fallback_purchase_probabilities(item, affordability_math)
+                fallback_used = True
+        except Exception as exc:
+            logger.warning("sarvam-prism purchase assessment failed; using fallback (%s)", type(exc).__name__)
+            rec, probs = self._fallback_purchase_probabilities(item, affordability_math)
+            fallback_used = True
+
+        # 2. Grounded plain-English explanation via sarvam-105b (strictly using affordability_math)
+        explanation: Optional[Dict[str, str]] = None
+        try:
+            resp = client.chat.completions(
+                model="sarvam-105b-conversations",
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are Kharcha, an empathetic Indian personal spending coach. "
+                            "Write a concise, grounded reality-check explanation for a prospective purchase "
+                            "in clear Roman English.\n"
+                            "STRICT RULES:\n"
+                            "- Use ONLY the exact rupee figures provided in `affordability_math` and `item`. "
+                            "NEVER invent or recalculate numbers.\n"
+                            "- Return STRICTLY JSON with keys: "
+                            '{"headline": "<1 punchy sentence>", "reasoning": "<2-3 sentences contrasting recorded balance vs safe_to_spend>", '
+                            '"suggested_action": "<1 concrete next step>"}.'
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": json.dumps(
+                            {
+                                "recommendation": rec.value,
+                                "probabilities": probs,
+                                "item": item,
+                                "affordability_math": affordability_math,
+                            },
+                            ensure_ascii=False,
+                        ),
+                    },
+                ],
+                reasoning_effort="low",
+                max_tokens=1024,
+                temperature=0.1,
+                request_options={"timeout_in_seconds": CHAT_TIMEOUT_SECONDS},
+            )
+            content = resp.choices[0].message.content or ""
+            parsed = self._extract_json_object(content)
+            if (
+                parsed
+                and isinstance(parsed.get("headline"), str)
+                and isinstance(parsed.get("reasoning"), str)
+                and isinstance(parsed.get("suggested_action"), str)
+                and parsed["headline"].strip()
+                and parsed["reasoning"].strip()
+            ):
+                explanation = {
+                    "headline": parsed["headline"].strip(),
+                    "reasoning": parsed["reasoning"].strip(),
+                    "suggested_action": parsed["suggested_action"].strip(),
+                }
+            else:
+                fallback_used = True
+        except Exception as exc:
+            logger.warning("sarvam-105b purchase explanation failed; using grounded template (%s)", type(exc).__name__)
+            fallback_used = True
+
+        if explanation is None:
+            explanation = self._fallback_purchase_explanation(item, affordability_math, rec)
+
+        return {
+            "recommendation": rec,
+            "probabilities": probs,
+            "explanation": explanation,
+            "fallback_used": fallback_used,
+        }
 
 
 sarvam_service = SarvamService()

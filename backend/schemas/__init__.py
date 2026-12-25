@@ -20,6 +20,16 @@ from backend.schemas.dashboard import (
     DashboardShieldSummary,
     SpendingTrendItem,
 )
+from backend.schemas.goal_simulate import (
+    GoalCreateRequest,
+    GoalDeleteResponse,
+    GoalMutationResponse,
+    GoalPatchRequest,
+    GoalResponse,
+    GoalsListResponse,
+    SimulateRequest,
+    SimulateResponse,
+)
 from backend.schemas.ingest import (
     ExtractedReceiptData,
     ReceiptIngestResponse,
@@ -35,6 +45,22 @@ from backend.schemas.profile import (
     FixedCommitmentResponse,
     ProfileResponse,
     ProfileUpdateRequest,
+)
+from backend.schemas.purchase import (
+    AffordabilityMath,
+    PurchaseAssessRequest,
+    PurchaseAssessResponse,
+    PurchaseExplanation,
+    PurchaseItemSummary,
+)
+from backend.schemas.shield import (
+    ShieldCreateRequest,
+    ShieldCreateResponse,
+    ShieldFullSummary,
+    ShieldItemResponse,
+    ShieldListResponse,
+    ShieldPatchRequest,
+    ShieldPatchResponse,
 )
 from backend.schemas.transaction import (
     TransactionCreateRequest,
