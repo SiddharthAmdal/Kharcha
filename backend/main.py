@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from backend.config import get_settings
 from backend.database import SessionLocal, init_db
 from backend.dependencies import APIError
-from backend.routers import dashboard, demo_profile, transactions
+from backend.routers import dashboard, demo_profile, ingest, transactions
 from backend.schemas.common import HealthResponse
 from backend.seed import ensure_session_seeded
 
@@ -86,3 +86,4 @@ def health_check() -> HealthResponse:
 app.include_router(demo_profile.router, prefix=settings.api_prefix)
 app.include_router(dashboard.router, prefix=settings.api_prefix)
 app.include_router(transactions.router, prefix=settings.api_prefix)
+app.include_router(ingest.router, prefix=settings.api_prefix)
