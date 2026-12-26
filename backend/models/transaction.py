@@ -32,4 +32,5 @@ class Transaction(Base):
     duplicate_of_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     refund_of_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     commitment_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    date_confirmed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)

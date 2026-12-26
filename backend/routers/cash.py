@@ -57,7 +57,7 @@ async def parse_cash_checkin(
 
     if "multipart/form-data" in content_type:
         form = await request.form()
-        audio_field = form.get("audio")
+        audio_field = form.get("audio") or form.get("file")
         text_field = form.get("text")
 
         if isinstance(audio_field, StarletteUploadFile):
@@ -121,19 +121,32 @@ async def parse_cash_checkin(
     current_cash = float(snapshot.cash_balance)
 
     parsed = sarvam_service.parse_cash_checkin(transcript, reference_date=ref_date)
-    parsed_items = [ParsedCashItem(**item) for item in parsed["parsed_items"]]
+    lower_tr = transcript.lower()
+    explicit_date_cue = any(
+        tok in lower_tr
+        for tok in ("aaj", "today", "kal", "yesterday", "202", "dec", "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov")
+    )
+    parsed_items = [
+        ParsedCashItem(**{**item, "date_confirmed": bool(item.get("date_confirmed", explicit_date_cue))})
+        for item in parsed["parsed_items"]
+    ]
 
     total_spend_unrounded = sum(
         float(i.amount)
         for i in parsed_items
         if i.type in (TransactionType.EXPENSE, TransactionType.BILL_PAYMENT)
     )
-    total_inflow_unrounded = sum(
+    cash_spend_unrounded = sum(
         float(i.amount)
         for i in parsed_items
-        if i.type in (TransactionType.INCOME, TransactionType.REFUND)
+        if i.account == "cash" and i.type in (TransactionType.EXPENSE, TransactionType.BILL_PAYMENT)
     )
-    projected_cash_unrounded = current_cash - total_spend_unrounded + total_inflow_unrounded
+    cash_inflow_unrounded = sum(
+        float(i.amount)
+        for i in parsed_items
+        if i.account == "cash" and i.type in (TransactionType.INCOME, TransactionType.REFUND)
+    )
+    projected_cash_unrounded = current_cash - cash_spend_unrounded + cash_inflow_unrounded
 
     actual_cash = (
         explicit_actual_cash
@@ -193,7 +206,7 @@ def confirm_cash_checkin(
             db,
             session_id=session_id,
             txn_date=item.date,
-            account=AccountType.CASH.value,
+            account=item.account,
             txn_type=item.type.value,
             category=item.category.value,
             amount=item.amount,
@@ -202,6 +215,7 @@ def confirm_cash_checkin(
             verification_status=VerificationStatus.USER_ESTIMATED.value,
             confidence=0.95,
             source=TransactionSource.CASH_CHECKIN.value,
+            date_confirmed=item.date_confirmed,
             check_duplicate=False,
         )
         saved.append(txn)

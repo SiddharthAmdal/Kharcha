@@ -63,3 +63,11 @@ def init_db() -> None:
                 conn.execute(
                     text("ALTER TABLE impulse_shield_items ADD COLUMN boosted_goal_id VARCHAR(64)")
                 )
+            txn_cols = {
+                row[1]
+                for row in conn.execute(text("PRAGMA table_info(transactions)")).fetchall()
+            }
+            if "date_confirmed" not in txn_cols:
+                conn.execute(
+                    text("ALTER TABLE transactions ADD COLUMN date_confirmed BOOLEAN NOT NULL DEFAULT 1")
+                )

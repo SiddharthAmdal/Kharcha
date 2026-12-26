@@ -63,13 +63,17 @@ class ExtractedReceiptData(BaseModel):
     type: TransactionType
     category: Category
     confidence: float = Field(..., ge=0.0, le=1.0)
+    date_confirmed: bool = True
     raw_ocr_text_redacted: str
 
 
 class ReceiptIngestResponse(BaseModel):
     extracted: ExtractedReceiptData
+    extracted_items: List[ExtractedReceiptData] = Field(default_factory=list)
+    is_pdf_statement: bool = False
     is_suspected_duplicate: bool
     duplicate_of_id: Optional[str] = None
     saved_transaction: Optional[TransactionResponse] = None
+    saved_transactions: List[TransactionResponse] = Field(default_factory=list)
     snapshot: FinancialSnapshot
     fallback_used: bool
