@@ -86,7 +86,10 @@ flowchart TD
 ```
 
 ### Canonical Safe-to-Spend Formula (Zero LLM Arithmetic)
-$$\text{safe\_to\_spend} = \max\Big(0,\; (\text{bank\_balance} + \text{cash\_balance}) - \text{reserved\_commitments} - \text{emergency\_reserve} - \text{pending\_goal\_contributions}\Big)$$
+
+$$
+\text{Safe-to-Spend} = \max\Big(0,\; (\text{Bank Balance} + \text{Cash Balance}) - \text{Reserved Commitments} - \text{Emergency Reserve} - \text{Pending Goal Pledges}\Big)
+$$
 
 - All intermediate arithmetic in [`backend/services/finance_engine.py`](backend/services/finance_engine.py) stays unrounded and rounds to 2 decimals only at serialization.
 - ATM withdrawals (`bank → cash`), cash deposits (`cash → bank`), and flagged duplicates are strictly excluded from income/spend totals.
