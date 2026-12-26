@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from pydantic import BaseModel, Field
 
@@ -36,6 +36,7 @@ class ShieldItemResponse(BaseModel):
     hours_remaining: float
     is_cooling_complete: bool
     resolved_at: Optional[str] = None
+    boosted_goal_id: Optional[str] = None
     notes: Optional[str] = None
 
 
@@ -68,4 +69,17 @@ class ShieldPatchResponse(BaseModel):
     item: ShieldItemResponse
     summary: ShieldFullSummary
     created_transaction: Optional[TransactionResponse] = None
+    snapshot: FinancialSnapshot
+
+
+class ImpulseResistRequest(BaseModel):
+    boost_goal_id: Optional[Union[str, int]] = None
+
+
+class ImpulseResistResponse(BaseModel):
+    item: ShieldItemResponse
+    saved_amount: float
+    boosted_goal: Optional[Dict[str, Any]] = None
+    money_saved_by_resisting: float
+    impulses_dodged_count: int
     snapshot: FinancialSnapshot
