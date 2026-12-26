@@ -17,7 +17,7 @@ from backend.schemas.assistant import (
     AssistantVoiceResponse,
     ConversationTurn,
 )
-from backend.services.finance_engine import build_dashboard_response
+from backend.services.finance_engine import build_dashboard_response, detect_silent_leaks
 from backend.services.sarvam_service import SUPPORTED_LANGUAGES, sarvam_service
 
 router = APIRouter(prefix="/assistant", tags=["AI Financial Assistant"])
@@ -75,6 +75,13 @@ def _build_sql_grounding_context(db: Session, session_id: str) -> tuple[Dict[str
             for g in dash.goals_summary
         ],
         "shield_summary": dash.shield_summary.model_dump(),
+        "leaks": detect_silent_leaks(db, session_id),
+        "splits": {
+            "total_owed_to_you": dash.total_owed_to_you,
+            "total_you_owe": dash.total_you_owe,
+            "net_split_balance": dash.net_split_balance,
+            "true_safe_to_spend_after_splits": dash.true_safe_to_spend_after_splits,
+        },
         "recent_transactions": [
             {
                 "date": t.date.isoformat(),

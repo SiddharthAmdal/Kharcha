@@ -55,3 +55,11 @@ def init_db() -> None:
                 conn.execute(
                     text("ALTER TABLE user_profiles ADD COLUMN cloned_voice_name VARCHAR(120)")
                 )
+            shield_cols = {
+                row[1]
+                for row in conn.execute(text("PRAGMA table_info(impulse_shield_items)")).fetchall()
+            }
+            if "boosted_goal_id" not in shield_cols:
+                conn.execute(
+                    text("ALTER TABLE impulse_shield_items ADD COLUMN boosted_goal_id VARCHAR(64)")
+                )

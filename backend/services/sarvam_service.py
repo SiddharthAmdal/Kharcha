@@ -1868,5 +1868,182 @@ class SarvamService:
             "voice_source": "bulbul" if bulbul["tts_available"] else None,
         }
 
+    # ------------------------------------------------------------------
+    # High-Impact Upgrades: Hinglish Udhaar/Splits Parser & Weekly Briefing
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _fallback_parse_splits(text: str) -> Dict[str, Any]:
+        """Deterministic Hinglish/English regex parser for Udhaar / Split-the-Bill entries."""
+        clauses = re.split(r"\b(?:aur|and)\b|[,;]", text, flags=re.IGNORECASE)
+        items: List[Dict[str, Any]] = []
+        for idx, raw_clause in enumerate(clauses, start=1):
+            c = raw_clause.strip()
+            if not c:
+                continue
+            num_match = re.search(r"(?:₹|rs\.?\s*)?([0-9]+(?:\.[0-9]{1,2})?)", c, flags=re.IGNORECASE)
+            if not num_match:
+                continue
+            try:
+                amt = float(num_match.group(1))
+            except ValueError:
+                continue
+            if amt <= 0:
+                continue
+
+            lower = c.lower()
+            # Determine direction: you_owe vs owed_to_you
+            you_owe_hints = ("ko dene", "ko dena", "owe ", "i owe", "dena hai", "dene hain", "borrowed from", "udhaar liya", "pay back")
+            direction = "you_owe" if any(h in lower for h in you_owe_hints) else "owed_to_you"
+
+            # Extract first capitalized word or first token as person_name
+            name_match = re.search(r"\b([A-Z][a-z]{1,25})\b", c)
+            if name_match and name_match.group(1).lower() not in {"rs", "inr", "kal", "aaj", "maine", "mujhe"}:
+                person = name_match.group(1)
+            else:
+                first_word = re.sub(r"[^A-Za-z]", "", c.split()[0]) if c.split() else "Friend"
+                person = first_word.capitalize() if first_word else "Friend"
+
+            items.append(
+                {
+                    "temp_id": f"split_{idx}",
+                    "person_name": person[:80],
+                    "amount": round(amt, 2),
+                    "direction": direction,
+                    "description": c[:200],
+                    "confidence": 0.78,
+                }
+            )
+        return {"parsed_splits": items, "fallback_used": True}
+
+    def parse_splits_text(self, text: str) -> Dict[str, Any]:
+        """
+        Parse Hinglish/English Udhaar & split-the-bill entries using sarvam-105b-conversations
+        with deterministic regex fallback. Always scrubs PII first.
+        """
+        cleaned = scrub_pii(text).strip()
+        client = self._get_client()
+        if client is None:
+            return self._fallback_parse_splits(cleaned)
+
+        system_prompt = (
+            "You extract friend IOUs / Udhaar / Split-the-Bill entries from Indian English or Roman Hinglish.\n"
+            "- `direction` MUST be either:\n"
+            "  - 'owed_to_you': friend owes the user money (e.g., 'Rohan ko 450 dena hai mujhe', 'Rohan owes me 450', 'I paid for Rohan 450').\n"
+            "  - 'you_owe': user owes the friend money (e.g., 'Priya ko 300 dene hain', 'I owe Priya 300', 'borrowed 300 from Priya').\n"
+            "- Keep all strings in clean Roman script.\n"
+            "- Return STRICTLY JSON:\n"
+            '{"splits": [{"person_name": "<Name>", "amount": <float>, "direction": "owed_to_you"|"you_owe", '
+            '"description": "<short note>", "confidence": <0.0-1.0>}]}.'
+        )
+        try:
+            resp = client.chat.completions(
+                model="sarvam-105b-conversations",
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": cleaned[:1500]},
+                ],
+                reasoning_effort="low",
+                max_tokens=1024,
+                temperature=0.0,
+                request_options={"timeout_in_seconds": CHAT_TIMEOUT_SECONDS},
+            )
+            content = resp.choices[0].message.content or ""
+            parsed = self._extract_json_object(content)
+            if parsed and isinstance(parsed.get("splits"), list):
+                out: List[Dict[str, Any]] = []
+                for idx, item in enumerate(parsed["splits"], start=1):
+                    if not isinstance(item, dict):
+                        continue
+                    try:
+                        amt = float(item.get("amount") or 0.0)
+                    except (TypeError, ValueError):
+                        continue
+                    if amt <= 0:
+                        continue
+                    direction = str(item.get("direction") or "owed_to_you").strip().lower()
+                    if direction not in ("owed_to_you", "you_owe"):
+                        direction = "owed_to_you"
+                    person = str(item.get("person_name") or "Friend").strip()[:120] or "Friend"
+                    conf = max(0.0, min(1.0, float(item.get("confidence", 0.9))))
+                    out.append(
+                        {
+                            "temp_id": f"split_{idx}",
+                            "person_name": person,
+                            "amount": round(amt, 2),
+                            "direction": direction,
+                            "description": str(item.get("description") or "").strip()[:250] or None,
+                            "confidence": round(conf, 4),
+                        }
+                    )
+                if out:
+                    return {"parsed_splits": out, "fallback_used": False}
+        except Exception as exc:
+            logger.warning("sarvam-105b-conversations splits parse failed; using regex fallback (%s)", type(exc).__name__)
+
+        return self._fallback_parse_splits(cleaned)
+
+    @staticmethod
+    def _fallback_weekly_briefing_script(digest: Dict[str, Any]) -> Dict[str, Any]:
+        goal_part = (
+            f"Your {digest['primary_goal_title']} goal is at {digest['primary_goal_progress_percent']:.1f}%. "
+            if digest.get("primary_goal_title")
+            else ""
+        )
+        leak = digest.get("top_silent_leak") or {}
+        leak_part = (
+            f"Watch out for your top silent leak: {leak.get('label', 'discretionary orders')} at ₹{float(leak.get('amount', 0.0)):,.2f}. "
+            if float(leak.get("amount", 0.0)) > 0
+            else ""
+        )
+        script = (
+            f"Here is your weekly Kharcha briefing. Over the last 7 days, you spent ₹{digest['weekly_total_spent']:,.2f}, "
+            f"with {str(digest['top_category']).replace('_', ' ')} leading at ₹{digest['top_category_amount']:,.2f}. "
+            f"Your Safe-to-Spend is ₹{digest['safe_to_spend']:,.2f} "
+            f"(₹{digest['true_safe_to_spend_after_splits']:,.2f} after open friend splits of ₹{digest['total_you_owe']:,.2f} you owe). "
+            f"You dodged {digest['impulses_dodged_count']} impulses and saved ₹{digest['money_saved_by_resisting']:,.2f}. "
+            f"{leak_part}{goal_part}Keep protecting your safe limit this week!"
+        )
+        return {"script": script.strip(), "fallback_used": True}
+
+    def generate_weekly_briefing_script(self, digest_payload: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Generate a crisp 30-second (~60-85 words) spoken Weekly Kharcha Briefing grounded
+        strictly in `digest_payload` using sarvam-105b-conversations (with deterministic template fallback).
+        """
+        client = self._get_client()
+        if client is None:
+            return self._fallback_weekly_briefing_script(digest_payload)
+
+        system_prompt = (
+            "You are Kharcha delivering a warm, crisp 30-second spoken 'Weekly Kharcha Briefing' "
+            "(60-85 words max, natural for voice playback, strictly in Roman English).\n"
+            "STRICT RULES:\n"
+            "- Use ONLY the exact rupee figures, percentages, and counts from `digest_payload`. "
+            "NEVER invent or recalculate any number.\n"
+            "- Mention weekly spend, Safe-to-Spend, impulses dodged savings, top silent leak, splits balance, and goal progress.\n"
+            '- Return STRICTLY JSON: {"script": "<30-second spoken summary>"}.'
+        )
+        try:
+            resp = client.chat.completions(
+                model="sarvam-105b-conversations",
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": json.dumps(digest_payload, ensure_ascii=False)},
+                ],
+                reasoning_effort="low",
+                max_tokens=1024,
+                temperature=0.2,
+                request_options={"timeout_in_seconds": CHAT_TIMEOUT_SECONDS},
+            )
+            content = resp.choices[0].message.content or ""
+            parsed = self._extract_json_object(content)
+            if parsed and isinstance(parsed.get("script"), str) and parsed["script"].strip():
+                return {"script": parsed["script"].strip(), "fallback_used": False}
+        except Exception as exc:
+            logger.warning("sarvam-105b-conversations weekly briefing failed; using template fallback (%s)", type(exc).__name__)
+
+        return self._fallback_weekly_briefing_script(digest_payload)
+
 
 sarvam_service = SarvamService()

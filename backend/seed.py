@@ -12,6 +12,7 @@ from backend.models import (
     PurchaseAssessment,
     PurchaseOverride,
     SavingsGoal,
+    SplitEntry,
     Transaction,
     UserProfile,
 )
@@ -63,6 +64,7 @@ def reset_and_seed_session(
     y, m = today.year, today.month
 
     # Wipe only this session's records
+    db.query(SplitEntry).filter(SplitEntry.session_id == session_id).delete()
     db.query(PurchaseOverride).filter(PurchaseOverride.session_id == session_id).delete()
     db.query(ImpulseShieldItem).filter(ImpulseShieldItem.session_id == session_id).delete()
     db.query(PurchaseAssessment).filter(PurchaseAssessment.session_id == session_id).delete()
@@ -72,6 +74,8 @@ def reset_and_seed_session(
     db.query(UserProfile).filter(UserProfile.session_id == session_id).delete()
     db.flush()
 
+    # Opening bank balance includes ₹358.00 offsetting the 2 prior-month recurring subscription rows
+    # (Spotify ₹59 + Jio ₹299) so current-cycle bank_balance (₹6,600) and total_spent_this_cycle (₹2,750) remain exact.
     profile = UserProfile(
         session_id=session_id,
         name="Aarav Sharma",
@@ -79,9 +83,9 @@ def reset_and_seed_session(
         monthly_allowance=10000.0,
         emergency_reserve=1000.0,
         cycle_start_day=1,
-        opening_bank_balance=0.0,
+        opening_bank_balance=358.0,
         opening_cash_balance=200.0,
-        created_at=now - timedelta(days=20),
+        created_at=now - timedelta(days=35),
         updated_at=now,
     )
     db.add(profile)
@@ -131,7 +135,42 @@ def reset_and_seed_session(
         capped = min(day_of_month, today.day)
         return _clamp_day(y, m, max(1, capped))
 
+    prev_y, prev_m = (y - 1, 12) if m == 1 else (y, m - 1)
+    late_night_1 = datetime.combine(_d(22), datetime.min.time(), tzinfo=timezone.utc).replace(hour=23, minute=42)
+    late_night_2 = datetime.combine(_d(15), datetime.min.time(), tzinfo=timezone.utc).replace(hour=0, minute=28)
+
     txns = [
+        # Prior-month recurring subscription rows (enables recurring leak detection without altering current-cycle totals)
+        Transaction(
+            id=_sid(session_id, "txn_seed_prev_spotify"),
+            session_id=session_id,
+            date=_clamp_day(prev_y, prev_m, 4),
+            account=AccountType.BANK.value,
+            type=TransactionType.EXPENSE.value,
+            category=Category.SUBSCRIPTIONS.value,
+            amount=59.0,
+            merchant="Spotify Student",
+            raw_description="UPI/SPOTIFY INDIA/[MASKED_ID]/AUTOPAY",
+            verification_status=VerificationStatus.VERIFIED.value,
+            confidence=0.99,
+            source=TransactionSource.SEED.value,
+            created_at=now - timedelta(days=34),
+        ),
+        Transaction(
+            id=_sid(session_id, "txn_seed_prev_jio"),
+            session_id=session_id,
+            date=_clamp_day(prev_y, prev_m, 5),
+            account=AccountType.BANK.value,
+            type=TransactionType.EXPENSE.value,
+            category=Category.RENT_UTILITIES.value,
+            amount=299.0,
+            merchant="Jio Prepaid Recharge",
+            raw_description="UPI/JIO/[MASKED_ID]/PREPAID",
+            verification_status=VerificationStatus.VERIFIED.value,
+            confidence=0.99,
+            source=TransactionSource.SEED.value,
+            created_at=now - timedelta(days=33),
+        ),
         # 1. Monthly Allowance (+10,000 bank)
         Transaction(
             id=_sid(session_id, "txn_seed_01"),
@@ -178,7 +217,7 @@ def reset_and_seed_session(
             verification_status=VerificationStatus.VERIFIED.value,
             confidence=0.96,
             source=TransactionSource.SEED.value,
-            created_at=now - timedelta(days=3),
+            created_at=late_night_1,
         ),
         Transaction(
             id=zomato_id,
@@ -193,7 +232,7 @@ def reset_and_seed_session(
             verification_status=VerificationStatus.VERIFIED.value,
             confidence=0.96,
             source=TransactionSource.SEED.value,
-            created_at=now - timedelta(days=10),
+            created_at=late_night_2,
         ),
         Transaction(
             id=_sid(session_id, "txn_seed_05"),
@@ -486,6 +525,31 @@ def reset_and_seed_session(
         ),
     ]
     db.add_all(shield_items)
+
+    # Seed 2 realistic college Udhaar / Split-the-Bill entries
+    splits = [
+        SplitEntry(
+            id=_sid(session_id, "split_seed_01"),
+            session_id=session_id,
+            person_name="Rohan",
+            amount=450.0,
+            direction="owed_to_you",
+            description="Meghana Biryani group dinner split",
+            settled=False,
+            created_at=now - timedelta(days=3),
+        ),
+        SplitEntry(
+            id=_sid(session_id, "split_seed_02"),
+            session_id=session_id,
+            person_name="Priya",
+            amount=300.0,
+            direction="you_owe",
+            description="Shared cab to Majestic railway station",
+            settled=False,
+            created_at=now - timedelta(days=2),
+        ),
+    ]
+    db.add_all(splits)
 
     db.commit()
     db.refresh(profile)

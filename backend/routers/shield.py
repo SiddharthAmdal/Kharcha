@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.dependencies import APIError, get_session_id
-from backend.models import ImpulseShieldItem, PurchaseAssessment
+from backend.models import ImpulseShieldItem, PurchaseAssessment, SavingsGoal
 from backend.schemas.common import (
     Category,
     Recommendation,
@@ -19,6 +19,8 @@ from backend.schemas.common import (
     VerificationStatus,
 )
 from backend.schemas.shield import (
+    ImpulseResistRequest,
+    ImpulseResistResponse,
     ShieldCreateRequest,
     ShieldCreateResponse,
     ShieldFullSummary,
@@ -29,26 +31,31 @@ from backend.schemas.shield import (
 )
 from backend.services.finance_engine import (
     compute_financial_snapshot,
+    compute_resisted_savings,
     format_iso_utc,
     record_transaction,
     serialize_transaction,
 )
 
 router = APIRouter(prefix="/shield", tags=["48-Hour Impulse Shield"])
+impulse_router = APIRouter(prefix="/impulse", tags=["48-Hour Impulse Shield"])
 
 ALLOWED_TRANSITIONS = {
     ShieldStatus.COOLING_OFF.value: {
         ShieldStatus.ABANDONED.value,
+        ShieldStatus.RESISTED.value,
         ShieldStatus.PURCHASED.value,
         ShieldStatus.STILL_CONSIDERING.value,
     },
     ShieldStatus.STILL_CONSIDERING.value: {
         ShieldStatus.ABANDONED.value,
+        ShieldStatus.RESISTED.value,
         ShieldStatus.PURCHASED.value,
         ShieldStatus.COOLING_OFF.value,
     },
     # Terminal states cannot transition
     ShieldStatus.ABANDONED.value: set(),
+    ShieldStatus.RESISTED.value: set(),
     ShieldStatus.PURCHASED.value: set(),
 }
 
@@ -64,7 +71,11 @@ def _as_utc(dt: datetime) -> datetime:
 def _serialize_shield_item(item: ImpulseShieldItem, now: Optional[datetime] = None) -> ShieldItemResponse:
     ref_now = now or _utcnow()
     until = _as_utc(item.cooling_off_until)
-    is_terminal = item.status in (ShieldStatus.ABANDONED.value, ShieldStatus.PURCHASED.value)
+    is_terminal = item.status in (
+        ShieldStatus.ABANDONED.value,
+        ShieldStatus.RESISTED.value,
+        ShieldStatus.PURCHASED.value,
+    )
     if is_terminal:
         hours_remaining = 0.0
         is_complete = True
@@ -87,6 +98,7 @@ def _serialize_shield_item(item: ImpulseShieldItem, now: Optional[datetime] = No
         hours_remaining=hours_remaining,
         is_cooling_complete=is_complete,
         resolved_at=format_iso_utc(item.resolved_at) if item.resolved_at else None,
+        boosted_goal_id=item.boosted_goal_id,
         notes=item.notes,
     )
 
@@ -260,5 +272,97 @@ def update_shield_item(
         item=_serialize_shield_item(item, now=now),
         summary=_build_full_shield_summary(db, session_id),
         created_transaction=created_txn_resp,
+        snapshot=snapshot,
+    )
+
+
+@impulse_router.post("/{item_id}/resist", response_model=ImpulseResistResponse)
+def resist_impulse_and_boost_goal(
+    item_id: str,
+    payload: Optional[ImpulseResistRequest] = None,
+    session_id: str = Depends(get_session_id),
+    db: Session = Depends(get_db),
+) -> ImpulseResistResponse:
+    """
+    'Impulse Dodged -> Goal Boost' loop:
+      - Marks an active impulse item as 'resisted' with timestamp.
+      - If boost_goal_id is provided, atomically adds the saved amount to the target goal's progress.
+      - Returns 404 if item_id or boost_goal_id does not exist, and 400 if item is already resolved.
+    """
+    item = (
+        db.query(ImpulseShieldItem)
+        .filter(
+            ImpulseShieldItem.id == item_id,
+            ImpulseShieldItem.session_id == session_id,
+        )
+        .first()
+    )
+    if item is None:
+        raise APIError(404, "NOT_FOUND", f"Impulse item '{item_id}' not found.")
+
+    if item.status in (
+        ShieldStatus.RESISTED.value,
+        ShieldStatus.ABANDONED.value,
+        ShieldStatus.PURCHASED.value,
+    ):
+        raise APIError(
+            400,
+            "ALREADY_RESOLVED",
+            f"Impulse item '{item_id}' is already resolved with status '{item.status}'.",
+        )
+
+    boost_goal_id_raw = payload.boost_goal_id if payload else None
+    boost_goal_id = str(boost_goal_id_raw) if boost_goal_id_raw is not None else None
+
+    target_goal: Optional[SavingsGoal] = None
+    if boost_goal_id:
+        target_goal = (
+            db.query(SavingsGoal)
+            .filter(
+                SavingsGoal.id == boost_goal_id,
+                SavingsGoal.session_id == session_id,
+            )
+            .first()
+        )
+        if target_goal is None:
+            raise APIError(404, "NOT_FOUND", f"Savings goal '{boost_goal_id}' not found.")
+
+    now = _utcnow()
+    saved_amt = float(item.amount)
+    item.status = ShieldStatus.RESISTED.value
+    item.resolved_at = now
+    item.boosted_goal_id = boost_goal_id
+
+    boosted_goal_summary = None
+    if target_goal is not None:
+        target_goal.current_amount = float(target_goal.current_amount) + saved_amt
+        target_goal.contributed_this_cycle = float(target_goal.contributed_this_cycle) + saved_amt
+
+    db.commit()
+    db.refresh(item)
+    if target_goal is not None:
+        db.refresh(target_goal)
+        progress_pct = (
+            (float(target_goal.current_amount) / float(target_goal.target_amount) * 100.0)
+            if float(target_goal.target_amount) > 0
+            else 0.0
+        )
+        boosted_goal_summary = {
+            "id": target_goal.id,
+            "title": target_goal.title,
+            "current_amount": round(float(target_goal.current_amount), 2),
+            "target_amount": round(float(target_goal.target_amount), 2),
+            "progress_percent": round(min(100.0, progress_pct), 2),
+        }
+
+    money_saved, dodged_count = compute_resisted_savings(db, session_id)
+    snapshot = compute_financial_snapshot(db, session_id)
+
+    return ImpulseResistResponse(
+        item=_serialize_shield_item(item, now=now),
+        saved_amount=round(saved_amt, 2),
+        boosted_goal=boosted_goal_summary,
+        money_saved_by_resisting=round(money_saved, 2),
+        impulses_dodged_count=dodged_count,
         snapshot=snapshot,
     )

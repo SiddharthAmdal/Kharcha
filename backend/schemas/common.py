@@ -57,6 +57,7 @@ class ShieldStatus(str, Enum):
     STILL_CONSIDERING = "still_considering"
     PURCHASED = "purchased"
     ABANDONED = "abandoned"
+    RESISTED = "resisted"
 
 
 class ScenarioType(str, Enum):

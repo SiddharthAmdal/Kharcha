@@ -15,8 +15,10 @@ from backend.routers import (
     demo_profile,
     goals_simulate,
     ingest,
+    insights_briefing,
     purchase,
     shield,
+    splits,
     transactions,
     voice_clone,
 )
@@ -101,6 +103,9 @@ app.include_router(ingest.router, prefix=settings.api_prefix)
 app.include_router(cash.router, prefix=settings.api_prefix)
 app.include_router(purchase.router, prefix=settings.api_prefix)
 app.include_router(shield.router, prefix=settings.api_prefix)
+app.include_router(shield.impulse_router, prefix=settings.api_prefix)
 app.include_router(goals_simulate.router, prefix=settings.api_prefix)
 app.include_router(assistant.router, prefix=settings.api_prefix)
 app.include_router(voice_clone.router, prefix=settings.api_prefix)
+app.include_router(splits.router, prefix=settings.api_prefix)
+app.include_router(insights_briefing.router, prefix=settings.api_prefix)

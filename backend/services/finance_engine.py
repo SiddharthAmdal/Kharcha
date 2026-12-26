@@ -15,6 +15,7 @@ from backend.models import (
     FixedCommitment,
     ImpulseShieldItem,
     SavingsGoal,
+    SplitEntry,
     Transaction,
     UserProfile,
 )
@@ -618,6 +619,226 @@ def compute_shield_summary(db: Session, session_id: str) -> DashboardShieldSumma
     )
 
 
+def compute_splits_summary(db: Session, session_id: str) -> Dict[str, float]:
+    """Deterministic totals for open (unsettled) Udhaar / Split-the-Bill entries."""
+    open_splits = (
+        db.query(SplitEntry)
+        .filter(SplitEntry.session_id == session_id, SplitEntry.settled.is_(False))
+        .all()
+    )
+    owed_to_you = sum(float(s.amount) for s in open_splits if s.direction == "owed_to_you")
+    you_owe = sum(float(s.amount) for s in open_splits if s.direction == "you_owe")
+    return {
+        "total_owed_to_you": owed_to_you,
+        "total_you_owe": you_owe,
+        "net_split_balance": owed_to_you - you_owe,
+    }
+
+
+def compute_resisted_savings(db: Session, session_id: str) -> Tuple[float, int]:
+    """
+    Deterministic total saved & count across dodged impulses (status in {'resisted', 'abandoned'}).
+    """
+    dodged = (
+        db.query(ImpulseShieldItem)
+        .filter(
+            ImpulseShieldItem.session_id == session_id,
+            ImpulseShieldItem.status.in_([ShieldStatus.RESISTED.value, ShieldStatus.ABANDONED.value]),
+        )
+        .all()
+    )
+    total_saved = sum(float(i.amount) for i in dodged)
+    return total_saved, len(dodged)
+
+
+def detect_silent_leaks(
+    db: Session,
+    session_id: str,
+    as_of: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """
+    100% deterministic Silent Leak & Late-Night Spend Detector:
+      1. Late-night discretionary spends (23:00–03:00)
+      2. Recurring/subscription leaks (same merchant appearing 2+ times with similar charges)
+      3. Micro-spend frequency leaks (frequent small food/snack/delivery orders <= ₹250)
+    """
+    raw = _compute_raw_metrics(db, session_id, as_of=as_of)
+    cycle_start: date = raw["cycle_start_date"]
+    cycle_end: date = raw["cycle_end_date"]
+    all_txns: List[Transaction] = [t for t in raw["all_txns"] if not t.is_duplicate]
+
+    discretionary_cats = {
+        Category.FOOD_DINING.value,
+        Category.SHOPPING.value,
+        Category.ENTERTAINMENT.value,
+        Category.ELECTRONICS.value,
+        Category.OTHER.value,
+    }
+    micro_cats = {
+        Category.FOOD_DINING.value,
+        Category.GROCERIES.value,
+        Category.ENTERTAINMENT.value,
+    }
+
+    # 1. Late-night discretionary spends (23:00 to 03:00)
+    late_night_txns: List[Transaction] = []
+    for txn in all_txns:
+        if txn.type not in (TransactionType.EXPENSE.value, TransactionType.BILL_PAYMENT.value):
+            continue
+        if txn.category not in discretionary_cats:
+            continue
+        hr = txn.created_at.hour if txn.created_at else 12
+        if hr >= 23 or hr < 3:
+            late_night_txns.append(txn)
+
+    late_night_total = sum(float(t.amount) for t in late_night_txns)
+    late_night_merchants = list(dict.fromkeys(t.merchant for t in late_night_txns))
+
+    # 2. Recurring / subscription leaks (same normalized merchant 2+ times across distinct dates)
+    by_merchant: Dict[str, List[Transaction]] = defaultdict(list)
+    for txn in all_txns:
+        if txn.type not in (TransactionType.EXPENSE.value, TransactionType.BILL_PAYMENT.value):
+            continue
+        norm_key = _normalize_merchant_text(txn.merchant) or txn.merchant.lower().strip()
+        by_merchant[norm_key].append(txn)
+
+    recurring_items: List[Dict[str, Any]] = []
+    recurring_monthly_total = 0.0
+    for _key, group in by_merchant.items():
+        distinct_dates = {t.date for t in group}
+        if len(group) < 2 or len(distinct_dates) < 2:
+            continue
+        amounts = [float(t.amount) for t in group]
+        avg_amt = sum(amounts) / len(amounts)
+        if avg_amt <= 0:
+            continue
+        is_similar = all(abs(a - avg_amt) / avg_amt <= 0.25 for a in amounts)
+        is_sub_cat = any(
+            t.category in (Category.SUBSCRIPTIONS.value, Category.RENT_UTILITIES.value) for t in group
+        )
+        if is_similar or is_sub_cat:
+            annual_est = avg_amt * 12.0
+            recurring_monthly_total += avg_amt
+            recurring_items.append(
+                {
+                    "merchant": group[0].merchant,
+                    "category": group[0].category,
+                    "occurrences": len(group),
+                    "average_amount": round(avg_amt, 2),
+                    "estimated_annual_cost": round(annual_est, 2),
+                }
+            )
+    recurring_items.sort(key=lambda x: x["estimated_annual_cost"], reverse=True)
+
+    # 3. Micro-spend frequency leaks (<= ₹250 in food/snack/delivery during current cycle)
+    micro_txns: List[Transaction] = [
+        t
+        for t in all_txns
+        if (cycle_start <= t.date <= cycle_end)
+        and t.type == TransactionType.EXPENSE.value
+        and t.category in micro_cats
+        and float(t.amount) <= 250.0
+    ]
+    micro_total = sum(float(t.amount) for t in micro_txns)
+    micro_merchants = list(dict.fromkeys(t.merchant for t in micro_txns))
+
+    return {
+        "as_of": format_iso_utc(raw["now"]),
+        "late_night_spends": {
+            "count": len(late_night_txns),
+            "total_amount": round(late_night_total, 2),
+            "merchants": late_night_merchants,
+        },
+        "recurring_leaks": {
+            "count": len(recurring_items),
+            "estimated_monthly_total": round(recurring_monthly_total, 2),
+            "estimated_annual_total": round(recurring_monthly_total * 12.0, 2),
+            "items": recurring_items,
+        },
+        "micro_spend_leaks": {
+            "count": len(micro_txns),
+            "total_amount": round(micro_total, 2),
+            "merchants": micro_merchants,
+        },
+        "total_leak_exposure": round(late_night_total + recurring_monthly_total + micro_total, 2),
+    }
+
+
+def build_weekly_briefing_digest(
+    db: Session,
+    session_id: str,
+    as_of: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """
+    Deterministic machine-readable digest_payload for GET /api/v1/briefing/weekly
+    and Sarvam Cowork weekly digest automation.
+    """
+    raw = _compute_raw_metrics(db, session_id, as_of=as_of)
+    snap = serialize_snapshot(raw)
+    today: date = raw["today"]
+    week_start = today - timedelta(days=6)
+
+    weekly_spent = 0.0
+    cash_recon_delta = 0.0
+    for txn in raw["all_txns"]:
+        if txn.is_duplicate or not (week_start <= txn.date <= today):
+            continue
+        if txn.category == Category.CASH_RECONCILIATION.value:
+            cash_recon_delta += -float(txn.amount) if txn.type == TransactionType.EXPENSE.value else float(txn.amount)
+        if txn.type in (TransactionType.EXPENSE.value, TransactionType.BILL_PAYMENT.value):
+            weekly_spent += float(txn.amount)
+        elif txn.type == TransactionType.REFUND.value:
+            weekly_spent -= float(txn.amount)
+    weekly_spent = max(0.0, weekly_spent)
+
+    cat_breakdown = compute_category_breakdown(raw)
+    top_cat = cat_breakdown[0] if cat_breakdown else None
+
+    money_saved_resisting, impulses_dodged = compute_resisted_savings(db, session_id)
+    splits = compute_splits_summary(db, session_id)
+    leaks = detect_silent_leaks(db, session_id, as_of=as_of)
+
+    # Identify top silent leak deterministically
+    candidates = [
+        ("late_night_spends", leaks["late_night_spends"]["total_amount"], f"Late-night orders ({leaks['late_night_spends']['count']} orders)"),
+        ("micro_spend_leaks", leaks["micro_spend_leaks"]["total_amount"], f"Frequent small food/snack orders ({leaks['micro_spend_leaks']['count']} orders)"),
+        ("recurring_leaks", leaks["recurring_leaks"]["estimated_monthly_total"], f"Recurring subscriptions ({leaks['recurring_leaks']['count']} plans)"),
+    ]
+    top_leak_key, top_leak_amt, top_leak_label = max(candidates, key=lambda item: item[1])
+
+    active_goals = [g for g in raw["goals"] if g.is_active]
+    primary_goal = active_goals[0] if active_goals else None
+    primary_goal_progress = (
+        (float(primary_goal.current_amount) / float(primary_goal.target_amount) * 100.0)
+        if (primary_goal and float(primary_goal.target_amount) > 0)
+        else 0.0
+    )
+
+    return {
+        "as_of": snap.as_of,
+        "week_start": week_start.isoformat(),
+        "week_end": today.isoformat(),
+        "weekly_total_spent": round(weekly_spent, 2),
+        "top_category": top_cat.category.value if top_cat else "none",
+        "top_category_amount": top_cat.amount if top_cat else 0.0,
+        "safe_to_spend": snap.safe_to_spend,
+        "true_safe_to_spend_after_splits": round(max(0.0, raw["safe_to_spend"] - splits["total_you_owe"]), 2),
+        "money_saved_by_resisting": round(money_saved_resisting, 2),
+        "impulses_dodged_count": impulses_dodged,
+        "cash_reconciliation_delta": round(cash_recon_delta, 2),
+        "top_silent_leak": {
+            "type": top_leak_key,
+            "label": top_leak_label,
+            "amount": round(top_leak_amt, 2),
+        },
+        "total_owed_to_you": round(splits["total_owed_to_you"], 2),
+        "total_you_owe": round(splits["total_you_owe"], 2),
+        "net_split_balance": round(splits["net_split_balance"], 2),
+        "primary_goal_title": primary_goal.title if primary_goal else None,
+        "primary_goal_progress_percent": round(min(100.0, primary_goal_progress), 2),
+    }
+
+
 def build_dashboard_response(
     db: Session,
     session_id: str,
@@ -663,6 +884,9 @@ def build_dashboard_response(
     ]
 
     shield_summary = compute_shield_summary(db, session_id)
+    money_saved_resisting, impulses_dodged = compute_resisted_savings(db, session_id)
+    splits_summary = compute_splits_summary(db, session_id)
+    true_safe_after_splits = max(0.0, raw["safe_to_spend"] - splits_summary["total_you_owe"])
     recent_transactions = [serialize_transaction(t) for t in raw["all_txns"][:10]]
 
     # Grounded deterministic insights using exact snapshot numbers
@@ -715,6 +939,12 @@ def build_dashboard_response(
         spending_trend=spending_trend,
         goals_summary=goals_summary,
         shield_summary=shield_summary,
+        money_saved_by_resisting=round(money_saved_resisting, 2),
+        impulses_dodged_count=impulses_dodged,
+        total_owed_to_you=round(splits_summary["total_owed_to_you"], 2),
+        total_you_owe=round(splits_summary["total_you_owe"], 2),
+        net_split_balance=round(splits_summary["net_split_balance"], 2),
+        true_safe_to_spend_after_splits=round(true_safe_after_splits, 2),
         recent_transactions=recent_transactions,
         insights=insights,
     )
