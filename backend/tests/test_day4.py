@@ -109,12 +109,13 @@ def _make_fake_day4_client(
         assert kwargs.get("reasoning_effort") == "low"
         assert kwargs.get("max_tokens", 0) >= 512
         sys_text = messages[0]["content"].lower()
-        if "cash expenses" in sys_text:
+        if "physical wallet cash" in sys_text:
             payload = {
                 "items": [
                     {
                         "date": "2026-12-24",
                         "type": "expense",
+                        "account": "cash",
                         "category": "transport",
                         "amount": 120.0,
                         "merchant": "Auto Ride",
@@ -124,6 +125,7 @@ def _make_fake_day4_client(
                     {
                         "date": "2026-12-24",
                         "type": "expense",
+                        "account": "cash",
                         "category": "food_dining",
                         "amount": 80.0,
                         "merchant": "Chai & Samosa",

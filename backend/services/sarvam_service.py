@@ -600,10 +600,20 @@ class SarvamService:
             ) from exc
 
         raw_date = structured.get("date")
+        date_confirmed = False
         try:
-            parsed_date = date.fromisoformat(str(raw_date)[:10]) if raw_date else today
+            if raw_date and str(raw_date).strip():
+                parsed_date = date.fromisoformat(str(raw_date)[:10])
+                # Confirm date if OCR text contained any recognizable date cue
+                date_confirmed = bool(
+                    re.search(r"\b(\d{1,2}[-/ ]\w{3,9}|\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4})\b", redacted_text, re.IGNORECASE)
+                    or structured.get("date_explicit", True)
+                )
+            else:
+                parsed_date = today
         except ValueError:
             parsed_date = today
+            date_confirmed = False
 
         merchant = scrub_pii(str(structured.get("merchant") or "Scanned Merchant")).strip()[:160] or "Scanned Merchant"
 
@@ -638,9 +648,184 @@ class SarvamService:
             type=txn_type,
             category=category,
             confidence=round(confidence, 4),
+            date_confirmed=date_confirmed,
             raw_ocr_text_redacted=redacted_text[:1000],
         )
         return extracted, fallback_used
+
+    @staticmethod
+    def _fallback_parse_pdf_statement_text(raw_text: str, today: date) -> List[ExtractedReceiptData]:
+        """Pure-Python fallback parser for PDF bank statement text/table lines."""
+        redacted = scrub_pii(raw_text)
+        items: List[ExtractedReceiptData] = []
+        line_pattern = re.compile(
+            r"(?P<date>\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4})?\s*"
+            r"(?P<desc>[A-Za-z][A-Za-z0-9 &/.,_-]{2,80}?)\s+"
+            r"(?:₹|Rs\.?|INR)?\s*(?P<amount>[0-9][0-9,]*(?:\.[0-9]{1,2})?)\b"
+        )
+        for line in redacted.splitlines():
+            ln = line.strip()
+            if not ln or len(ln) < 5:
+                continue
+            m = line_pattern.search(ln)
+            if not m:
+                continue
+            try:
+                amt = float(m.group("amount").replace(",", ""))
+            except ValueError:
+                continue
+            if amt <= 0 or amt > 10_000_000:
+                continue
+
+            raw_d = m.group("date")
+            parsed_d = today
+            d_conf = False
+            if raw_d:
+                for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%d-%m-%y", "%d/%m/%y"):
+                    try:
+                        parsed_d = datetime.strptime(raw_d, fmt).date()
+                        d_conf = True
+                        break
+                    except ValueError:
+                        continue
+
+            desc = m.group("desc").strip()
+            fb_class = SarvamService._fallback_classify_row("DEBIT", amt, desc)
+            items.append(
+                ExtractedReceiptData(
+                    date=parsed_d,
+                    merchant=fb_class["merchant"],
+                    amount=round(amt, 2),
+                    account=AccountType.BANK,
+                    type=fb_class["type"],
+                    category=fb_class["category"],
+                    confidence=0.78,
+                    date_confirmed=d_conf,
+                    raw_ocr_text_redacted=ln[:300],
+                )
+            )
+            if len(items) >= 50:
+                break
+        return items
+
+    def extract_pdf_bank_statement(
+        self,
+        file_bytes: bytes,
+        filename: str = "statement.pdf",
+    ) -> Tuple[List[ExtractedReceiptData], bool]:
+        """
+        Extract multiple bank transactions from a PDF bank statement via Sarvam Document AI
+        strictly in-memory (BytesIO), scrub PII, and structure rows via sarvam-105b-conversations.
+        Falls back cleanly to text/table regex parsing if Document AI times out or is unavailable.
+        """
+        if not file_bytes:
+            raise APIError(422, "OCR_EXTRACTION_FAILED", "Uploaded PDF file is empty.")
+
+        today = datetime.now(timezone.utc).date()
+        client = self._get_client()
+        raw_text = ""
+        fallback_used = False
+
+        if client is not None:
+            try:
+                raw_text = self._run_doc_ai_ocr(client, file_bytes, filename or "statement.pdf", "application/pdf")
+            except APIError:
+                fallback_used = True
+        else:
+            fallback_used = True
+
+        # Fallback: extract readable UTF-8/latin text streams directly from PDF bytes
+        if not raw_text:
+            decoded = file_bytes.decode("latin-1", errors="ignore")
+            raw_text = "\n".join(re.findall(r"[A-Za-z0-9₹.,:/@\- ]{8,}", decoded))[:8000]
+
+        redacted_text = scrub_pii(raw_text)
+        if not redacted_text.strip():
+            raise APIError(
+                422,
+                "OCR_EXTRACTION_FAILED",
+                "Could not read transactions from this PDF. Please upload a clearer PDF statement or UPI screenshot.",
+            )
+
+        if client is not None and not fallback_used:
+            allowed_categories = ", ".join(c.value for c in Category)
+            system_prompt = (
+                "You extract a list of bank statement transactions from OCR text of an Indian bank statement PDF.\n"
+                "- Return STRICTLY JSON:\n"
+                '{"transactions": [{"date": "YYYY-MM-DD" or null, "merchant": "<clean 2-4 words>", '
+                '"amount": <float>, "type": "expense"|"income"|"refund"|"atm_withdrawal"|"cash_deposit"|"bill_payment", '
+                f'"category": "<one of {allowed_categories}>", "confidence": <0.0-1.0>}}]}}.\n'
+                "- Ignore headers, account numbers, opening/closing balance summary lines, and running balance columns.\n"
+                "- Keep all merchant names in clean Roman English."
+            )
+            try:
+                resp = client.chat.completions(
+                    model="sarvam-105b-conversations",
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": f"Today: {today.isoformat()}\n\nPDF OCR text:\n{redacted_text[:6000]}"},
+                    ],
+                    reasoning_effort="low",
+                    max_tokens=1024,
+                    temperature=0.0,
+                    request_options={"timeout_in_seconds": CHAT_TIMEOUT_SECONDS},
+                )
+                parsed = self._extract_json_object(resp.choices[0].message.content or "")
+                if parsed and isinstance(parsed.get("transactions"), list):
+                    extracted_rows: List[ExtractedReceiptData] = []
+                    for row in parsed["transactions"][:50]:
+                        if not isinstance(row, dict):
+                            continue
+                        try:
+                            amt = float(str(row.get("amount", 0)).replace(",", ""))
+                        except ValueError:
+                            continue
+                        if amt <= 0:
+                            continue
+                        raw_d = row.get("date")
+                        d_conf = False
+                        parsed_d = today
+                        if raw_d:
+                            try:
+                                parsed_d = date.fromisoformat(str(raw_d)[:10])
+                                d_conf = True
+                            except ValueError:
+                                parsed_d = today
+                        try:
+                            t_val = TransactionType(str(row.get("type") or "expense").lower())
+                        except ValueError:
+                            t_val = TransactionType.EXPENSE
+                        try:
+                            c_val = Category(str(row.get("category") or "other").lower())
+                        except ValueError:
+                            c_val = Category.OTHER
+                        extracted_rows.append(
+                            ExtractedReceiptData(
+                                date=parsed_d,
+                                merchant=scrub_pii(str(row.get("merchant") or "Bank Transaction")).strip()[:160],
+                                amount=round(amt, 2),
+                                account=AccountType.BANK,
+                                type=t_val,
+                                category=c_val,
+                                confidence=round(max(0.0, min(1.0, float(row.get("confidence", 0.9)))), 4),
+                                date_confirmed=d_conf,
+                                raw_ocr_text_redacted=redacted_text[:400],
+                            )
+                        )
+                    if extracted_rows:
+                        return extracted_rows, False
+            except Exception as exc:
+                logger.warning("sarvam-105b-conversations PDF structuring failed; using regex fallback (%s)", type(exc).__name__)
+                fallback_used = True
+
+        fb_rows = self._fallback_parse_pdf_statement_text(redacted_text, today)
+        if not fb_rows:
+            raise APIError(
+                422,
+                "OCR_EXTRACTION_FAILED",
+                "Could not identify transaction rows in this PDF statement.",
+            )
+        return fb_rows, True
 
     @staticmethod
     def _normalize_verdict_probabilities(raw_probs: Dict[str, float]) -> Dict[str, float]:
@@ -1044,6 +1229,12 @@ class SarvamService:
                 continue
 
             c_lower = c.lower()
+            bank_tokens = (
+                "upi", "gpay", "google pay", "phonepe", "paytm", "bank",
+                "card", "debit", "credit", "online", "netbanking",
+            )
+            item_account = "bank" if any(tok in c_lower for tok in bank_tokens) else "cash"
+
             category = Category.OTHER
             for keywords, cat, _canonical in _MERCHANT_CATEGORY_KEYWORDS:
                 if any(k in c_lower for k in keywords):
@@ -1055,19 +1246,22 @@ class SarvamService:
                 category = Category.TRANSPORT
 
             merchant_words = re.sub(
-                r"\b(kal|aaj|shaam|subah|ko|mein|me|pe|par|gaya|gaye|hua|kharch|spent|paid|for|on|rs|inr|rupees|rupaye)\b",
+                r"\b(kal|aaj|shaam|subah|ko|mein|me|pe|par|gaya|gaye|hua|kharch|spent|paid|for|on|from|via|in|by|rs|inr|rupees|rupaye|upi|gpay|phonepe|paytm|bank|card|debit|credit|online|netbanking|cash|pocket|wallet)\b",
                 " ",
                 c,
                 flags=re.IGNORECASE,
             )
             merchant_words = re.sub(r"[₹0-9.,]+", " ", merchant_words)
             merchant_words = re.sub(r"\s+", " ", merchant_words).strip()
-            merchant = " ".join(w.capitalize() for w in merchant_words.split()[:4]) or "Cash Expense"
+            merchant = " ".join(w.capitalize() for w in merchant_words.split()[:4]) or (
+                "UPI Payment" if item_account == "bank" else "Cash Expense"
+            )
 
             items.append(
                 {
                     "temp_id": f"item_{idx}",
                     "date": item_date.isoformat(),
+                    "account": item_account,
                     "type": TransactionType.EXPENSE.value,
                     "category": category.value,
                     "amount": round(amt, 2),
@@ -1101,17 +1295,20 @@ class SarvamService:
 
         allowed_categories = ", ".join(c.value for c in Category)
         system_prompt = (
-            "You extract cash expenses and optional remaining physical wallet cash from Indian English "
+            "You extract expenses (cash OR bank/UPI) and optional remaining physical wallet cash from Indian English "
             "or Roman-script Hinglish text.\n"
             f"- Today's reference_date is {ref_date.isoformat()}. If user says 'kal'/'yesterday', use "
             f"{(ref_date - timedelta(days=1)).isoformat()}.\n"
+            "- Set `account` per item:\n"
+            "  - 'bank' if paid via UPI, GPay, Google Pay, PhonePe, Paytm, bank, card, debit, credit, online, or netbanking.\n"
+            "  - 'cash' if paid via cash, pocket, notes, wallet, or unspecified.\n"
             f"- Choose `category` strictly from: [{allowed_categories}].\n"
             "- Keep all merchant/description strings in clean Roman English.\n"
             "- If the user mentions how much cash is currently left in their wallet/pocket "
             "(e.g., 'wallet mein 600 bacha hai'), put that number in `detected_actual_cash_on_hand` "
             "and do NOT include it as an expense item.\n"
             "- Return STRICTLY JSON:\n"
-            '{"items": [{"date": "YYYY-MM-DD", "type": "expense", "category": "<enum>", '
+            '{"items": [{"date": "YYYY-MM-DD", "account": "bank"|"cash", "type": "expense", "category": "<enum>", '
             '"amount": <float>, "merchant": "<2-4 words>", "description": "<short note>", '
             '"confidence": <0.0-1.0>}], "detected_actual_cash_on_hand": <float or null>}.'
         )
@@ -1154,11 +1351,22 @@ class SarvamService:
                         t_val = TransactionType(str(raw_item.get("type") or "expense").lower()).value
                     except ValueError:
                         t_val = TransactionType.EXPENSE.value
+                    raw_acc = str(raw_item.get("account") or "").strip().lower()
+                    item_desc_low = f"{raw_item.get('merchant', '')} {raw_item.get('description', '')}".lower()
+                    if raw_acc in ("bank", "upi", "gpay", "phonepe", "paytm", "card", "online", "netbanking"):
+                        acc_val = "bank"
+                    elif raw_acc in ("cash", "wallet", "pocket"):
+                        acc_val = "cash"
+                    elif any(k in item_desc_low for k in ("upi", "gpay", "phonepe", "paytm", "card", "bank", "online")):
+                        acc_val = "bank"
+                    else:
+                        acc_val = "cash"
                     conf = max(0.0, min(1.0, float(raw_item.get("confidence", 0.9))))
                     normalized_items.append(
                         {
                             "temp_id": f"item_{idx}",
                             "date": valid_date,
+                            "account": acc_val,
                             "type": t_val,
                             "category": cat_val,
                             "amount": round(amt, 2),
@@ -1765,6 +1973,7 @@ class SarvamService:
         filename: str,
         name: str,
         language_code: str = "en-IN",
+        content_type: str = "audio/wav",
     ) -> Dict[str, Any]:
         """
         Create an instant cloned voice via Content Studio (voice_cloning.create_voice) strictly in-memory.
@@ -1781,11 +1990,14 @@ class SarvamService:
             )
 
         lang = language_code if language_code in SUPPORTED_LANGUAGES else "en-IN"
+        safe_mime = (content_type or "audio/wav").split(";")[0].strip().lower()
         safe_name = filename or "voice_sample.wav"
+        if safe_mime == "audio/wav" and not safe_name.lower().endswith(".wav"):
+            safe_name = f"{safe_name.rsplit('.', 1)[0]}.wav"
 
         try:
             resp = client.voice_cloning.create_voice(
-                file=(safe_name, io.BytesIO(audio_bytes)),
+                file=(safe_name, io.BytesIO(audio_bytes), safe_mime),
                 name=name.strip()[:80],
                 language=lang,
                 style="conversational",
@@ -1808,11 +2020,19 @@ class SarvamService:
         except APIError:
             raise
         except Exception as exc:
-            logger.warning("voice_cloning.create_voice failed (%s)", type(exc).__name__)
+            body = getattr(exc, "body", None)
+            detail = ""
+            if isinstance(body, dict):
+                err_obj = body.get("error")
+                if isinstance(err_obj, dict) and err_obj.get("message"):
+                    detail = f" ({err_obj['message']})"
+                elif body.get("message"):
+                    detail = f" ({body['message']})"
+            logger.warning("voice_cloning.create_voice failed (%s)%s", type(exc).__name__, detail)
             raise APIError(
                 422,
                 "VOICE_CLONE_FAILED",
-                "Could not create cloned voice from this audio clip. Please use a clear 10-15s WAV/MP3 recording.",
+                f"Could not create cloned voice from this audio clip{detail}. Please use a clear 10-15s WAV or MP3 recording.",
             ) from exc
 
     def delete_cloned_voice(self, voice_id: str) -> None:

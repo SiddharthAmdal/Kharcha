@@ -25,6 +25,7 @@ from backend.schemas.splits import (
 from backend.services.finance_engine import (
     compute_financial_snapshot,
     compute_splits_summary,
+    compute_true_safe_after_splits,
     format_iso_utc,
 )
 from backend.services.pii_guard import scrub_pii
@@ -138,7 +139,7 @@ def confirm_splits(
 
     summary = compute_splits_summary(db, session_id)
     snap = compute_financial_snapshot(db, session_id)
-    true_safe = round(max(0.0, snap.safe_to_spend - summary["total_you_owe"]), 2)
+    true_safe = round(compute_true_safe_after_splits(snap.safe_to_spend, summary), 2)
 
     return SplitConfirmResponse(
         saved_splits=[_serialize_split(r) for r in saved],
@@ -165,7 +166,7 @@ def list_splits(
     settled_rows = [_serialize_split(r) for r in rows if r.settled]
     summary = compute_splits_summary(db, session_id)
     snap = compute_financial_snapshot(db, session_id)
-    true_safe = round(max(0.0, snap.safe_to_spend - summary["total_you_owe"]), 2)
+    true_safe = round(compute_true_safe_after_splits(snap.safe_to_spend, summary), 2)
 
     return SplitListResponse(
         total_owed_to_you=round(summary["total_owed_to_you"], 2),
@@ -197,7 +198,7 @@ def settle_split(
 
     summary = compute_splits_summary(db, session_id)
     snap = compute_financial_snapshot(db, session_id)
-    true_safe = round(max(0.0, snap.safe_to_spend - summary["total_you_owe"]), 2)
+    true_safe = round(compute_true_safe_after_splits(snap.safe_to_spend, summary), 2)
 
     return SplitSettleResponse(
         split=_serialize_split(row),

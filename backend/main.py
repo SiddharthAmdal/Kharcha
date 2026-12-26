@@ -20,6 +20,7 @@ from backend.routers import (
     shield,
     splits,
     transactions,
+    voice_agent,
     voice_clone,
 )
 from backend.schemas.common import HealthResponse
@@ -109,3 +110,4 @@ app.include_router(assistant.router, prefix=settings.api_prefix)
 app.include_router(voice_clone.router, prefix=settings.api_prefix)
 app.include_router(splits.router, prefix=settings.api_prefix)
 app.include_router(insights_briefing.router, prefix=settings.api_prefix)
+app.include_router(voice_agent.router)

@@ -331,7 +331,7 @@ async def override_purchase_assessment(
 
     if "multipart/form-data" in content_type:
         form = await request.form()
-        audio_field = form.get("audio")
+        audio_field = form.get("audio") or form.get("file")
         reason_field = form.get("reason_text")
 
         raw_tts = form.get("include_tts")

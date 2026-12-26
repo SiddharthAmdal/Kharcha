@@ -46,6 +46,7 @@ async def clone_user_voice(
         filename=audio_field.filename or "voice_sample.wav",
         name=name,
         language_code=lang,
+        content_type=audio_field.content_type or "audio/wav",
     )
 
     profile = db.query(UserProfile).filter(UserProfile.session_id == session_id).first()

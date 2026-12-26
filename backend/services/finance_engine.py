@@ -198,6 +198,9 @@ def _compute_raw_metrics(
             continue
 
         in_cycle = cycle_start <= txn.date <= cycle_end
+        # Non-seed user-ingested transactions (PDF statements, receipts, manual/cash) always flow into
+        # cycle spend analytics even when a real bank statement carries dates from an earlier month.
+        include_in_cycle_analytics = in_cycle or (txn.source != TransactionSource.SEED.value)
         amt = float(txn.amount)
         t_type = txn.type
 
@@ -220,7 +223,7 @@ def _compute_raw_metrics(
                 bank_balance += amt
             else:
                 cash_balance += amt
-            if in_cycle and txn.category != Category.CASH_RECONCILIATION.value:
+            if include_in_cycle_analytics and txn.category != Category.CASH_RECONCILIATION.value:
                 total_income_this_cycle += amt
             continue
 
@@ -230,7 +233,7 @@ def _compute_raw_metrics(
                 bank_balance += amt
             else:
                 cash_balance += amt
-            if in_cycle:
+            if include_in_cycle_analytics:
                 total_spent_this_cycle -= amt
             continue
 
@@ -240,7 +243,7 @@ def _compute_raw_metrics(
                 bank_balance -= amt
             else:
                 cash_balance -= amt
-            if in_cycle:
+            if include_in_cycle_analytics:
                 total_spent_this_cycle += amt
 
     total_spent_this_cycle = max(0.0, total_spent_this_cycle)
@@ -393,6 +396,7 @@ def serialize_transaction(txn: Transaction) -> TransactionResponse:
         duplicate_of_id=txn.duplicate_of_id,
         refund_of_id=txn.refund_of_id,
         commitment_id=txn.commitment_id,
+        date_confirmed=bool(getattr(txn, "date_confirmed", True)),
         created_at=format_iso_utc(txn.created_at),
     )
 
@@ -413,6 +417,7 @@ def record_transaction(
     source: str = TransactionSource.MANUAL.value,
     refund_of_id: Optional[str] = None,
     commitment_id: Optional[str] = None,
+    date_confirmed: bool = True,
     check_duplicate: bool = False,
 ) -> Transaction:
     """
@@ -468,6 +473,7 @@ def record_transaction(
         duplicate_of_id=dup_of_id,
         refund_of_id=refund_of_id,
         commitment_id=commitment_id,
+        date_confirmed=bool(date_confirmed),
         created_at=_utcnow(),
     )
     db.add(txn)
@@ -532,7 +538,9 @@ def compute_category_breakdown(raw: Dict[str, Any]) -> List[CategoryBreakdownIte
     counts: Dict[str, int] = defaultdict(int)
 
     for txn in all_txns:
-        if txn.is_duplicate or not (cycle_start <= txn.date <= cycle_end):
+        in_cycle = cycle_start <= txn.date <= cycle_end
+        include = in_cycle or (txn.source != TransactionSource.SEED.value)
+        if txn.is_duplicate or not include:
             continue
         if txn.type in (TransactionType.EXPENSE.value, TransactionType.BILL_PAYMENT.value):
             totals[txn.category] += float(txn.amount)
@@ -569,7 +577,9 @@ def compute_spending_trend(raw: Dict[str, Any]) -> List[SpendingTrendItem]:
     daily_cash: Dict[date, float] = defaultdict(float)
 
     for txn in all_txns:
-        if txn.is_duplicate or not (cycle_start <= txn.date <= cycle_end):
+        in_cycle = cycle_start <= txn.date <= cycle_end
+        include = in_cycle or (txn.source != TransactionSource.SEED.value)
+        if txn.is_duplicate or not include:
             continue
         if txn.type in (TransactionType.EXPENSE.value, TransactionType.BILL_PAYMENT.value):
             if txn.account == AccountType.BANK.value:
@@ -633,6 +643,14 @@ def compute_splits_summary(db: Session, session_id: str) -> Dict[str, float]:
         "total_you_owe": you_owe,
         "net_split_balance": owed_to_you - you_owe,
     }
+
+
+def compute_true_safe_after_splits(safe_to_spend: float, splits_summary: Dict[str, float]) -> float:
+    """
+    Net splits-adjusted Safe-to-Spend including BOTH owed_to_you (+) and you_owe (-):
+      max(0.0, safe_to_spend + total_owed_to_you - total_you_owe)
+    """
+    return max(0.0, float(safe_to_spend) + float(splits_summary["net_split_balance"]))
 
 
 def compute_resisted_savings(db: Session, session_id: str) -> Tuple[float, int]:
@@ -730,11 +748,11 @@ def detect_silent_leaks(
             )
     recurring_items.sort(key=lambda x: x["estimated_annual_cost"], reverse=True)
 
-    # 3. Micro-spend frequency leaks (<= ₹250 in food/snack/delivery during current cycle)
+    # 3. Micro-spend frequency leaks (<= ₹250 in food/snack/delivery during current cycle or newly ingested)
     micro_txns: List[Transaction] = [
         t
         for t in all_txns
-        if (cycle_start <= t.date <= cycle_end)
+        if ((cycle_start <= t.date <= cycle_end) or (t.source != TransactionSource.SEED.value))
         and t.type == TransactionType.EXPENSE.value
         and t.category in micro_cats
         and float(t.amount) <= 250.0
@@ -781,7 +799,15 @@ def build_weekly_briefing_digest(
     weekly_spent = 0.0
     cash_recon_delta = 0.0
     for txn in raw["all_txns"]:
-        if txn.is_duplicate or not (week_start <= txn.date <= today):
+        if txn.is_duplicate:
+            continue
+        in_week = week_start <= txn.date <= today
+        recently_ingested = (
+            txn.source != TransactionSource.SEED.value
+            and txn.created_at is not None
+            and txn.created_at.date() >= week_start
+        )
+        if not (in_week or recently_ingested):
             continue
         if txn.category == Category.CASH_RECONCILIATION.value:
             cash_recon_delta += -float(txn.amount) if txn.type == TransactionType.EXPENSE.value else float(txn.amount)
@@ -822,7 +848,7 @@ def build_weekly_briefing_digest(
         "top_category": top_cat.category.value if top_cat else "none",
         "top_category_amount": top_cat.amount if top_cat else 0.0,
         "safe_to_spend": snap.safe_to_spend,
-        "true_safe_to_spend_after_splits": round(max(0.0, raw["safe_to_spend"] - splits["total_you_owe"]), 2),
+        "true_safe_to_spend_after_splits": round(compute_true_safe_after_splits(raw["safe_to_spend"], splits), 2),
         "money_saved_by_resisting": round(money_saved_resisting, 2),
         "impulses_dodged_count": impulses_dodged,
         "cash_reconciliation_delta": round(cash_recon_delta, 2),
@@ -886,7 +912,7 @@ def build_dashboard_response(
     shield_summary = compute_shield_summary(db, session_id)
     money_saved_resisting, impulses_dodged = compute_resisted_savings(db, session_id)
     splits_summary = compute_splits_summary(db, session_id)
-    true_safe_after_splits = max(0.0, raw["safe_to_spend"] - splits_summary["total_you_owe"])
+    true_safe_after_splits = compute_true_safe_after_splits(raw["safe_to_spend"], splits_summary)
     recent_transactions = [serialize_transaction(t) for t in raw["all_txns"][:10]]
 
     # Grounded deterministic insights using exact snapshot numbers
@@ -968,7 +994,9 @@ def _compute_net_category_totals_unrounded(raw: Dict[str, Any]) -> Dict[str, flo
 
     totals: Dict[str, float] = defaultdict(float)
     for txn in all_txns:
-        if txn.is_duplicate or not (cycle_start <= txn.date <= cycle_end):
+        in_cycle = cycle_start <= txn.date <= cycle_end
+        include = in_cycle or (txn.source != TransactionSource.SEED.value)
+        if txn.is_duplicate or not include:
             continue
         if txn.type in (TransactionType.EXPENSE.value, TransactionType.BILL_PAYMENT.value):
             totals[txn.category] += float(txn.amount)

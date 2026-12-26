@@ -3,13 +3,13 @@
 > **Don't just tell people where their money went. Help them decide where it should go next.**
 
 [![Sarvam AI Year-End Hackathon](https://img.shields.io/badge/Sarvam%20AI%20Hackathon-Resolution%2003%3A%20Save%20More%20Money-0F766E?style=for-the-badge)](https://www.sarvam.ai/)
-[![9 Sarvam AI Products](https://img.shields.io/badge/Sarvam%20AI%20Stack-9%20Live%20Products-2563EB?style=for-the-badge)](#how-kharcha-uses-9-sarvam-ai-products)
+[![11 Sarvam AI Products](https://img.shields.io/badge/Sarvam%20AI%20Stack-11%2F11%20Live%20Products-2563EB?style=for-the-badge)](#how-kharcha-uses-11-sarvam-ai-products)
 [![10 Indian Languages](https://img.shields.io/badge/Languages-English%20%2B%2010%20Indian%20Languages-D97706?style=for-the-badge)](#10-indian-languages-matrix)
 [![Deterministic Math](https://img.shields.io/badge/Financial%20Math-100%25%20Deterministic%20Python%20%2B%20SQL-059669?style=for-the-badge)](#architecture)
 [![Privacy First](https://img.shields.io/badge/Privacy-Local--First%20Redaction%20%2B%20PII%20Guard-7C3AED?style=for-the-badge)](#architecture)
-[![Tests](https://img.shields.io/badge/Pytest-39%2F39%20Passing-16A34A?style=for-the-badge)](#quick-start)
+[![Tests](https://img.shields.io/badge/Pytest-45%2F45%20Passing-16A34A?style=for-the-badge)](#quick-start)
 
-**Kharcha** is an AI-powered Personal Financial Reality-Check Companion & Spending Coach built for Indian college students and young earners. Instead of showing passive pie charts *after* you overspend, Kharcha intervenes **before the swipe** using deterministic **Safe-to-Spend** math, calibrated `BUY / WAIT / AVOID` impulse probabilities, a **48-Hour Impulse Shield**, Hinglish voice cash & Udhaar tracking, and **9 live Sarvam AI products** across **10 Indian languages**.
+**Kharcha** is an AI-powered Personal Financial Reality-Check Companion & Spending Coach built for Indian college students and young earners. Instead of showing passive pie charts *after* you overspend, Kharcha intervenes **before the swipe** using deterministic **Safe-to-Spend** math, calibrated `BUY / WAIT / AVOID` impulse probabilities, a **48-Hour Impulse Shield**, Hinglish voice cash & Udhaar tracking, and **all 11 live Sarvam AI products** across **10 Indian languages**.
 
 *(Positioning: Kharcha is a personal spending coach and reality-check companion — NOT a SEBI-registered investment, credit, or tax advisor.)*
 
@@ -27,23 +27,23 @@ Every January, millions of Indian students and young professionals resolve to **
 
 ---
 
-## How Kharcha Uses 9 Sarvam AI Products
+## How Kharcha Uses 11 Sarvam AI Products
 
-All external Sarvam SDK (`sarvamai==0.1.52`) calls are centralized in a single resilient gateway — [`backend/services/sarvam_service.py`](backend/services/sarvam_service.py) — with strict timeouts and deterministic fallbacks so live demos never crash.
+All external Sarvam SDK (`sarvamai==0.1.52`) calls are centralized in a single resilient gateway — [`backend/services/sarvam_service.py`](backend/services/sarvam_service.py) — with strict timeouts and deterministic fallbacks so live demos never crash, alongside the Level 1 Voice Agents passthrough in [`backend/routers/voice_agent.py`](backend/routers/voice_agent.py) and our scheduled Cowork skill in [`cowork/kharcha-weekly-spend-watch/SKILL.md`](cowork/kharcha-weekly-spend-watch/SKILL.md).
 
 | # | Sarvam AI Product | Model / SDK Call | Product Feature in Kharcha | Repo File & Endpoint(s) |
 | :-: | :--- | :--- | :--- | :--- |
 | **1** | **Sarvam 105B** | `sarvam-105b-conversations` (`client.chat.completions`) | Merchant cleanup, receipt/product structuring, Hinglish cash & Udhaar NLU, grounded purchase verdicts, SQL-grounded assistant, and 30s weekly briefing script | [`sarvam_service.py`](backend/services/sarvam_service.py) → `/api/v1/ingest/*`, `/api/v1/cash/checkin/parse`, `/api/v1/splits/parse`, `/api/v1/purchase/*`, `/api/v1/assistant/*`, `/api/v1/briefing/weekly` |
 | **2** | **Sarvam Prism** | `sarvam-prism` (`client.decisions.create`) | ~44ms calibrated transaction classification (`type` + `category`), impulse purchase `BUY` / `WAIT` / `AVOID` probabilities summing to `1.0`, and override excuse scoring | [`sarvam_service.py`](backend/services/sarvam_service.py) → `POST /api/v1/ingest/statement`, `POST /api/v1/purchase/assess`, `POST /api/v1/purchase/{assessment_id}/override` |
-| **3** | **Document AI (Sarvam Vision)** | `client.doc_ai.parse` → `get_status` → `get_results` | In-memory OCR for UPI payment screenshots, printed shop receipts, and e-commerce product pages (e.g., Amazon/Flipkart headphones) | [`sarvam_service.py`](backend/services/sarvam_service.py) → `POST /api/v1/ingest/receipt`, `POST /api/v1/purchase/assess` (`multipart/form-data`) |
+| **3** | **Document AI (Sarvam Vision)** | `client.doc_ai.parse` → `get_status` → `get_results` | In-memory OCR for UPI payment screenshots, printed shop receipts, PDF bank statements, and e-commerce product pages (e.g., Amazon/Flipkart headphones) | [`sarvam_service.py`](backend/services/sarvam_service.py) → `POST /api/v1/ingest/receipt`, `POST /api/v1/purchase/assess` (`multipart/form-data`) |
 | **4** | **Saaras v4 (STT)** | `saaras:v4`, `mode="codemix"` (`client.speech_to_text.transcribe`) | Indian English + Hinglish voice transcription for Cash Check-In, Udhaar/Splits voice logging, and Assistant voice queries | [`sarvam_service.py`](backend/services/sarvam_service.py) → `POST /api/v1/cash/checkin/parse`, `POST /api/v1/splits/parse`, `POST /api/v1/assistant/voice` |
 | **5** | **Bulbul v4 Flash (TTS)** | `bulbul:v4-flash` (`client.text_to_speech.convert`) | Low-latency spoken responses across all 10 Indian languages + English for Assistant replies, override warnings, roasts, and the 30s Weekly Briefing | [`sarvam_service.py`](backend/services/sarvam_service.py) → `/api/v1/assistant/voice`, `/api/v1/assistant/query`, `/api/v1/assistant/roast`, `/api/v1/purchase/*`, `/api/v1/briefing/weekly` |
 | **6** | **Mayura (Translate)** | `mayura:v1`, `mode="modern-colloquial"` (`client.text.translate`) | On-the-fly colloquial translation of verdicts, assistant answers, roasts, and weekly briefings into 10 Indian languages while keeping all math deterministic | [`sarvam_service.py`](backend/services/sarvam_service.py) → `GET /api/v1/languages`, `PATCH /api/v1/profile/language`, wired across `/purchase/*`, `/assistant/*`, `/briefing/weekly` |
 | **7** | **Sarvam Dictate** | `client.dictate.transcribe` (`vocabulary=[{"word": ...}]`) | Keyterm-aware voice transcription for the *"Convince Me First"* override gate, dynamically seeded from SQLite goal names, commitment titles, and top merchants | [`sarvam_service.py`](backend/services/sarvam_service.py) → `POST /api/v1/purchase/{assessment_id}/override` |
 | **8** | **Token Factory** | `glm5.3-flash` (`client.chat.completions_v2`) | Second-opinion *"Strict CA / Desi Mom / Brutally Honest"* spending roast grounded strictly in live SQLite balances and detected silent leaks | [`sarvam_service.py`](backend/services/sarvam_service.py) → `POST /api/v1/assistant/roast` |
 | **9** | **Content Studio (Voice Cloning)** | `client.voice_cloning.create_voice` / `convert` / `delete_voice` | *"Future-Self / Mom Mode"*: clone a 10–15s consent clip in-memory so Impulse Shield warnings speak in your own (or your mom's) voice, with seamless Bulbul fallback | [`voice_clone.py`](backend/routers/voice_clone.py), [`sarvam_service.py`](backend/services/sarvam_service.py) → `POST/DELETE /api/v1/voice/clone`, `/api/v1/purchase/*`, `/api/v1/briefing/weekly` |
-
-> **Roadmap (Days 3–4 Production Extensions):** **Sarvam Voice Agents** (*"Call Kharcha"* hands-free checkout sanity check) and **Sarvam Cowork** (automated Sunday-night weekly digest workflow consuming `GET /api/v1/briefing/weekly`'s machine-readable `digest_payload` directly).
+| **10** | **Sarvam Voice Agents ("Call Kharcha")** | `@sarvam/voice-agents-embed@1.0.0` + Level 1 passthrough (`https://apps.sarvam.ai/api/app-runtime/*`) | Live hands-free *"Call Kharcha"* voice widget embedded in the web app with server-side `X-API-Key` session passthrough (zero client key exposure) | [`voice_agent.py`](backend/routers/voice_agent.py) (`/api/sarvam/{path:path}`), [`index.html`](frontend/index.html), [`SarvamVoiceWidget.tsx`](frontend/src/components/SarvamVoiceWidget.tsx) |
+| **11** | **Sarvam Cowork (Weekly Spend Watch)** | Custom Cowork Skill (`kharcha-weekly-spend-watch`) consuming `GET /api/v1/briefing/weekly` | Zero-hallucination Sunday-evening weekly financial digest, 48-Hour Impulse Shield scorecard, and savings-goal check-in ready for Cowork & scheduled Gmail delivery | [`cowork/kharcha-weekly-spend-watch/SKILL.md`](cowork/kharcha-weekly-spend-watch/SKILL.md), [`insights_briefing.py`](backend/routers/insights_briefing.py) (`GET /api/v1/briefing/weekly`) |
 
 ---
 
@@ -75,7 +75,7 @@ flowchart TD
     API["FastAPI Backend - api v1 with X-Demo-Session"]
     PII["pii_guard.py - Blocks PAN, IFSC, Account Numbers, Emails"]
     Engine["finance_engine.py - Deterministic SQLite Math, Leaks, Splits, What-If"]
-    Sarvam["sarvam_service.py - 9 Sarvam AI Products with Fallbacks"]
+    Sarvam["sarvam_service.py + voice_agent.py + Cowork Skill - 11 Sarvam AI Products"]
 
     Client -->|"Redacted JSON or In-Memory Media"| API
     API --> PII
@@ -137,7 +137,7 @@ cp .env.example .env
 ### 3. Run the Full Automated Test Suite
 ```bash
 .venv/bin/pytest -v
-# 39 passed (Days 1–4, 9-Product Expansion, and High-Impact Upgrades)
+# 45 passed (Days 1–4, 11-Product Stack, and High-Impact Upgrades)
 ```
 
 ---

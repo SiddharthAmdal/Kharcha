@@ -1,7 +1,7 @@
 from datetime import date
 from typing import List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.schemas.common import (
     AccountType,
@@ -31,12 +31,14 @@ class TransactionResponse(BaseModel):
     duplicate_of_id: Optional[str] = None
     refund_of_id: Optional[str] = None
     commitment_id: Optional[str] = None
+    date_confirmed: bool = True
     created_at: str
 
 
 class TransactionListResponse(BaseModel):
     total_count: int
     unreviewed_count: int
+    backlog_count: int = 0
     items: List[TransactionResponse]
 
 
@@ -50,6 +52,30 @@ class TransactionCreateRequest(BaseModel):
     raw_description: Optional[str] = Field(default=None, max_length=500)
     refund_of_id: Optional[str] = None
     commitment_id: Optional[str] = None
+    date_confirmed: bool = True
+    source: TransactionSource = TransactionSource.MANUAL
+
+    @field_validator("account", mode="before")
+    @classmethod
+    def normalize_account(cls, v):
+        if isinstance(v, str):
+            low = v.strip().lower()
+            if low in ("bank", "upi", "card", "bank/upi", "netbanking"):
+                return "bank"
+            if low in ("cash", "wallet"):
+                return "cash"
+        return v
+
+    @field_validator("type", mode="before")
+    @classmethod
+    def normalize_type(cls, v):
+        if isinstance(v, str):
+            low = v.strip().lower()
+            if low in ("debit", "dr", "spend"):
+                return "expense"
+            if low in ("credit", "cr"):
+                return "income"
+        return v
 
 
 class TransactionUpdateRequest(BaseModel):
@@ -62,6 +88,11 @@ class TransactionUpdateRequest(BaseModel):
     verification_status: Optional[VerificationStatus] = None
     is_duplicate: Optional[bool] = None
     refund_of_id: Optional[str] = None
+    date_confirmed: Optional[bool] = None
+
+
+class TransactionDateConfirmRequest(BaseModel):
+    date: date
 
 
 class TransactionMutationResponse(BaseModel):

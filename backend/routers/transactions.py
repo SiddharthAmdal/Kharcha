@@ -1,5 +1,5 @@
-from datetime import date
-from typing import Optional
+from datetime import date, datetime, timedelta, timezone
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
@@ -16,6 +16,7 @@ from backend.schemas.common import (
 )
 from backend.schemas.transaction import (
     TransactionCreateRequest,
+    TransactionDateConfirmRequest,
     TransactionDeleteResponse,
     TransactionListResponse,
     TransactionMutationResponse,
@@ -37,6 +38,9 @@ def list_transactions(
     category: Optional[Category] = None,
     verification_status: Optional[VerificationStatus] = None,
     include_duplicates: bool = True,
+    date_exact: Optional[date] = Query(default=None, alias="date"),
+    date_range: Optional[Literal["today", "week", "month", "all"]] = Query(default=None, alias="range"),
+    needs_date_confirmation: Optional[bool] = None,
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
     limit: int = Query(default=50, ge=1, le=200),
@@ -56,6 +60,22 @@ def list_transactions(
         q = q.filter(Transaction.verification_status == verification_status.value)
     if not include_duplicates:
         q = q.filter(Transaction.is_duplicate.is_(False))
+    if needs_date_confirmation is True:
+        q = q.filter(Transaction.date_confirmed.is_(False))
+    elif needs_date_confirmation is False:
+        q = q.filter(Transaction.date_confirmed.is_(True))
+
+    if date_exact is not None:
+        q = q.filter(Transaction.date == date_exact)
+    elif date_range and date_range != "all":
+        today = datetime.now(timezone.utc).date()
+        if date_range == "today":
+            q = q.filter(Transaction.date == today)
+        elif date_range == "week":
+            q = q.filter(Transaction.date >= today - timedelta(days=6))
+        elif date_range == "month":
+            q = q.filter(Transaction.date >= today.replace(day=1))
+
     if start_date is not None:
         q = q.filter(Transaction.date >= start_date)
     if end_date is not None:
@@ -70,6 +90,15 @@ def list_transactions(
         )
         .count()
     )
+    backlog_count = (
+        db.query(Transaction)
+        .filter(
+            Transaction.session_id == session_id,
+            Transaction.is_duplicate.is_(False),
+            Transaction.date_confirmed.is_(False),
+        )
+        .count()
+    )
 
     rows = (
         q.order_by(Transaction.date.desc(), Transaction.created_at.desc())
@@ -81,6 +110,7 @@ def list_transactions(
     return TransactionListResponse(
         total_count=total_count,
         unreviewed_count=unreviewed_count,
+        backlog_count=backlog_count,
         items=[serialize_transaction(t) for t in rows],
     )
 
@@ -112,9 +142,10 @@ def create_transaction(
         raw_description=payload.raw_description,
         verification_status=VerificationStatus.MANUAL.value,
         confidence=1.0,
-        source=TransactionSource.MANUAL.value,
+        source=payload.source.value,
         refund_of_id=payload.refund_of_id,
         commitment_id=payload.commitment_id,
+        date_confirmed=payload.date_confirmed,
         check_duplicate=False,
     )
     snapshot = compute_financial_snapshot(db, session_id)
@@ -159,7 +190,36 @@ def update_transaction(
             txn.duplicate_of_id = None
     if payload.refund_of_id is not None:
         txn.refund_of_id = payload.refund_of_id
+    if payload.date_confirmed is not None:
+        txn.date_confirmed = payload.date_confirmed
 
+    db.commit()
+    db.refresh(txn)
+    snapshot = compute_financial_snapshot(db, session_id)
+    return TransactionMutationResponse(
+        transaction=serialize_transaction(txn),
+        snapshot=snapshot,
+    )
+
+
+@router.patch("/{transaction_id}/date", response_model=TransactionMutationResponse)
+def confirm_transaction_date(
+    transaction_id: str,
+    payload: TransactionDateConfirmRequest,
+    session_id: str = Depends(get_session_id),
+    db: Session = Depends(get_db),
+) -> TransactionMutationResponse:
+    """Confirm or assign the date for a backlog transaction and set date_confirmed = True."""
+    txn = (
+        db.query(Transaction)
+        .filter(Transaction.id == transaction_id, Transaction.session_id == session_id)
+        .first()
+    )
+    if txn is None:
+        raise APIError(404, "NOT_FOUND", f"Transaction '{transaction_id}' not found.")
+
+    txn.date = payload.date
+    txn.date_confirmed = True
     db.commit()
     db.refresh(txn)
     snapshot = compute_financial_snapshot(db, session_id)

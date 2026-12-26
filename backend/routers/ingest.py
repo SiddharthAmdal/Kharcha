@@ -36,7 +36,8 @@ from backend.services.sarvam_service import sarvam_service
 router = APIRouter(prefix="/ingest", tags=["Ingestion"])
 
 ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg", "image/jpg", "image/webp"}
-MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
+ALLOWED_PDF_TYPES = {"application/pdf"}
+MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB (images + PDF bank statements)
 
 
 def _sample_date(day_of_month: int) -> date:
@@ -196,26 +197,88 @@ async def ingest_receipt_image(
     db: Session = Depends(get_db),
 ) -> ReceiptIngestResponse:
     """
-    In-memory UPI screenshot, shop receipt, or product screenshot extraction using Sarvam Vision.
-    Image bytes are never persisted to disk.
+    In-memory UPI screenshot, shop receipt, product screenshot, OR PDF bank statement extraction
+    using Sarvam Document AI. File bytes are never persisted to disk.
     """
     mime = (file.content_type or "").lower()
-    if mime not in ALLOWED_IMAGE_TYPES:
+    filename = file.filename or "upload"
+    is_pdf = mime in ALLOWED_PDF_TYPES or filename.lower().endswith(".pdf")
+
+    if not is_pdf and mime not in ALLOWED_IMAGE_TYPES:
         raise APIError(
             422,
             "VALIDATION_ERROR",
-            f"Unsupported image type '{mime or 'unknown'}'. Allowed: image/png, image/jpeg, image/webp.",
+            f"Unsupported file type '{mime or 'unknown'}'. Allowed: PDF, PNG, JPEG, WEBP.",
         )
 
     file_bytes = await file.read()
     if not file_bytes:
-        raise APIError(422, "VALIDATION_ERROR", "Uploaded image file is empty.")
+        raise APIError(422, "VALIDATION_ERROR", "Uploaded file is empty.")
     if len(file_bytes) > MAX_IMAGE_BYTES:
-        raise APIError(422, "VALIDATION_ERROR", "Image exceeds maximum allowed size of 5 MB.")
+        raise APIError(422, "VALIDATION_ERROR", "File exceeds maximum allowed size of 10 MB.")
+
+    if is_pdf:
+        extracted_items, fallback_used = sarvam_service.extract_pdf_bank_statement(
+            file_bytes=file_bytes,
+            filename=filename,
+        )
+        saved_txns = []
+        any_dup = False
+        first_dup_id: Optional[str] = None
+        for item in extracted_items:
+            dup_match = find_duplicate_transaction(
+                db,
+                session_id=session_id,
+                txn_date=item.date,
+                amount=item.amount,
+                account=item.account.value,
+                merchant=item.merchant,
+                raw_description=item.raw_ocr_text_redacted,
+            )
+            if dup_match is not None:
+                any_dup = True
+                if first_dup_id is None:
+                    first_dup_id = dup_match.id
+            if auto_save:
+                initial_status = (
+                    VerificationStatus.HIGH_CONFIDENCE.value
+                    if item.confidence >= 0.85
+                    else VerificationStatus.NEEDS_REVIEW.value
+                )
+                saved = record_transaction(
+                    db,
+                    session_id=session_id,
+                    txn_date=item.date,
+                    account=item.account.value,
+                    txn_type=item.type.value,
+                    category=item.category.value,
+                    amount=item.amount,
+                    merchant=item.merchant,
+                    raw_description=item.raw_ocr_text_redacted[:500],
+                    verification_status=initial_status,
+                    confidence=item.confidence,
+                    source=TransactionSource.STATEMENT.value,
+                    date_confirmed=item.date_confirmed,
+                    check_duplicate=True,
+                )
+                saved_txns.append(serialize_transaction(saved))
+
+        snapshot = compute_financial_snapshot(db, session_id)
+        return ReceiptIngestResponse(
+            extracted=extracted_items[0],
+            extracted_items=extracted_items,
+            is_pdf_statement=True,
+            is_suspected_duplicate=any_dup,
+            duplicate_of_id=first_dup_id,
+            saved_transaction=saved_txns[0] if saved_txns else None,
+            saved_transactions=saved_txns,
+            snapshot=snapshot,
+            fallback_used=fallback_used,
+        )
 
     extracted, fallback_used = sarvam_service.extract_receipt_image(
         file_bytes=file_bytes,
-        filename=file.filename or "receipt.png",
+        filename=filename,
         content_type=mime,
         account_override=account,
     )
@@ -250,6 +313,7 @@ async def ingest_receipt_image(
             verification_status=initial_status,
             confidence=extracted.confidence,
             source=TransactionSource.RECEIPT_OCR.value,
+            date_confirmed=extracted.date_confirmed,
             check_duplicate=True,
         )
         saved_txn_resp = serialize_transaction(saved_txn)
@@ -257,9 +321,12 @@ async def ingest_receipt_image(
     snapshot = compute_financial_snapshot(db, session_id)
     return ReceiptIngestResponse(
         extracted=extracted,
+        extracted_items=[extracted],
+        is_pdf_statement=False,
         is_suspected_duplicate=dup_match is not None,
         duplicate_of_id=dup_match.id if dup_match else None,
         saved_transaction=saved_txn_resp,
+        saved_transactions=[saved_txn_resp] if saved_txn_resp else [],
         snapshot=snapshot,
         fallback_used=fallback_used,
     )
