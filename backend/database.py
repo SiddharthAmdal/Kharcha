@@ -160,6 +160,18 @@ def run_idempotent_sqlite_migrations(target_engine: Engine) -> None:
                         "ALTER TABLE transactions ADD COLUMN date_confirmed BOOLEAN NOT NULL DEFAULT 1"
                     )
                 )
+            if "is_regretted" not in txn_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE transactions ADD COLUMN is_regretted BOOLEAN DEFAULT 0"
+                    )
+                )
+            if "regret_note" not in txn_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE transactions ADD COLUMN regret_note TEXT"
+                    )
+                )
 
 
 def init_db() -> None:

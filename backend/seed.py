@@ -217,6 +217,8 @@ def reset_and_seed_session(
             verification_status=VerificationStatus.VERIFIED.value,
             confidence=0.96,
             source=TransactionSource.SEED.value,
+            is_regretted=True,
+            regret_note="Late night craving, wasn't worth it",
             created_at=late_night_1,
         ),
         Transaction(
@@ -232,6 +234,8 @@ def reset_and_seed_session(
             verification_status=VerificationStatus.VERIFIED.value,
             confidence=0.96,
             source=TransactionSource.SEED.value,
+            is_regretted=True,
+            regret_note="Ordered out when mess food was already paid",
             created_at=late_night_2,
         ),
         Transaction(
@@ -353,6 +357,8 @@ def reset_and_seed_session(
             verification_status=VerificationStatus.VERIFIED.value,
             confidence=0.95,
             source=TransactionSource.SEED.value,
+            is_regretted=True,
+            regret_note="Impulse fancy coffee before class",
             created_at=now - timedelta(days=5),
         ),
         # 13–19. Cash expenses (total = 850.0 -> cash_balance = 200 + 1500 - 850 = 850.0)

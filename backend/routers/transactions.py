@@ -20,10 +20,13 @@ from backend.schemas.transaction import (
     TransactionDeleteResponse,
     TransactionListResponse,
     TransactionMutationResponse,
+    TransactionRegretRequest,
+    TransactionRegretResponse,
     TransactionUpdateRequest,
 )
 from backend.services.finance_engine import (
     compute_financial_snapshot,
+    compute_regret_summary,
     record_transaction,
     serialize_transaction,
 )
@@ -226,6 +229,37 @@ def confirm_transaction_date(
     return TransactionMutationResponse(
         transaction=serialize_transaction(txn),
         snapshot=snapshot,
+    )
+
+
+@router.patch("/{transaction_id}/regret", response_model=TransactionRegretResponse)
+def toggle_transaction_regret(
+    transaction_id: str,
+    payload: TransactionRegretRequest,
+    session_id: str = Depends(get_session_id),
+    db: Session = Depends(get_db),
+) -> TransactionRegretResponse:
+    txn = (
+        db.query(Transaction)
+        .filter(Transaction.session_id == session_id, Transaction.id == transaction_id)
+        .first()
+    )
+    if txn is None:
+        raise APIError(404, "NOT_FOUND", f"Transaction '{transaction_id}' not found.")
+
+    txn.is_regretted = bool(payload.is_regretted)
+    if payload.is_regretted:
+        if payload.regret_note is not None:
+            txn.regret_note = payload.regret_note.strip() or None
+    else:
+        txn.regret_note = None
+
+    db.commit()
+    db.refresh(txn)
+    regret_summary = compute_regret_summary(db, session_id)
+    return TransactionRegretResponse(
+        transaction=serialize_transaction(txn),
+        regret_summary=regret_summary,
     )
 
 

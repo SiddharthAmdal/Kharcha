@@ -23,12 +23,15 @@ export default function StudioPage() {
   const [monthlySip, setMonthlySip] = useState(500)
   const [simulation, setSimulation] = useState<unknown>(null)
   const [simBusy, setSimBusy] = useState(false)
+  const [forecast, setForecast] = useState<unknown>(null)
+  const [activeForecastKey, setActiveForecastKey] = useState<string>('cut_leaks')
 
   useEffect(() => {
     void Promise.allSettled([
       api('/profile'),
       api<DashboardResponse>('/dashboard'),
-    ]).then(([profRes, dashRes]) => {
+      api('/insights/forecast'),
+    ]).then(([profRes, dashRes, forecastRes]) => {
       if (profRes.status === 'fulfilled') {
         const p = asRecord(profRes.value)
         const cid = p.cloned_voice_id ? String(p.cloned_voice_id) : null
@@ -49,6 +52,9 @@ export default function StudioPage() {
         const goals = getList(dashRes.value, 'goals_summary')
         const firstId = goals[0] ? String(getField(goals[0], 'id') || '') : ''
         if (firstId) setPrimaryGoalId(firstId)
+      }
+      if (forecastRes.status === 'fulfilled') {
+        setForecast(forecastRes.value)
       }
     })
   }, [ledgerVersion])
@@ -168,6 +174,59 @@ export default function StudioPage() {
         <div className="sim-foot"><RotateCcw size={13} /><span>No transfers happen here. This is a pure deterministic projection.</span></div>
       </Card>
     </div>
+
+    {(() => {
+      const fData = asRecord(forecast)
+      const scenarios = getList(fData, 'scenarios').map((s) => asRecord(s))
+      const selected = scenarios.find((s) => String(s.scenario_key) === activeForecastKey) || scenarios[0]
+      if (!scenarios.length || !selected) return null
+      return (
+        <Card className="forecast-card">
+          <div className="section-head">
+            <div>
+              <Eyebrow icon={<TrendingUp size={14} />}>30 / 60 / 90-DAY DETERMINISTIC FORECAST</Eyebrow>
+              <h2>Where your balance heads next.</h2>
+            </div>
+            <Badge color="mint">ZERO LLM MATH</Badge>
+          </div>
+          <div className="forecast-tabs">
+            {scenarios.map((sc) => {
+              const key = String(sc.scenario_key)
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  className={`pill-tab ${String(selected.scenario_key) === key ? 'pill-tab-active' : ''}`}
+                  onClick={() => setActiveForecastKey(key)}
+                >
+                  {displayText(sc.label)}
+                  {Number(sc.days_saved_on_goal || 0) > 0 && (
+                    <Badge color="mint">-{displayText(sc.days_saved_on_goal)}d</Badge>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+          <p className="card-subtext" style={{ marginTop: 8 }}>{displayText(selected.description)}</p>
+          <div className="forecast-grid">
+            <div className="forecast-metric"><span>30-Day Balance</span><Money value={selected.day_30} /></div>
+            <div className="forecast-metric"><span>60-Day Balance</span><Money value={selected.day_60} /></div>
+            <div className="forecast-metric"><span>90-Day Balance</span><Money value={selected.day_90} /></div>
+            <div className="forecast-metric"><span>Runway</span><strong>{displayText(selected.runway_days, '0')} days</strong></div>
+          </div>
+          <div className="forecast-goal-strip">
+            <span>
+              <strong>Monthly boost:</strong> +<Money value={selected.monthly_savings_delta} />/mo
+              {selected.top_goal_name ? ` · ${displayText(selected.top_goal_name)} ETA: ${selected.top_goal_eta_days ?? '—'} days` : ''}
+            </span>
+            {Number(selected.days_saved_on_goal || 0) > 0 && (
+              <Badge color="saffron">SAVES {displayText(selected.days_saved_on_goal)} DAYS ON GOAL</Badge>
+            )}
+          </div>
+        </Card>
+      )
+    })()}
+
     <Card className="future-note"><div className="future-spark">✳</div><div><Eyebrow>THE POINT ISN'T TO SPEND NOTHING.</Eyebrow><h2>It's to say yes to what matters more.</h2><p>Every nudge in Kharcha is here to help you make that call for yourself.</p></div><span className="future-arrow">↗</span></Card>
   </div>
 }

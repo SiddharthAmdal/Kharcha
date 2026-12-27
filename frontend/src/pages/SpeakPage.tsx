@@ -17,6 +17,8 @@ export default function SpeakPage() {
   const [receiptFile, setReceiptFile] = useState<File | null>(null)
   const [receiptPreview, setReceiptPreview] = useState<unknown>(null)
   const [receiptBusy, setReceiptBusy] = useState(false)
+  const [sampleBusy, setSampleBusy] = useState(false)
+  const [sampleRedactionBanner, setSampleRedactionBanner] = useState('')
   const [splitText, setSplitText] = useState('')
   const [splitPreview, setSplitPreview] = useState<unknown>(null)
   const [splits, setSplits] = useState<unknown[]>([])
@@ -163,6 +165,41 @@ export default function SpeakPage() {
     }
   }
 
+  const runSampleStatementPreset = async () => {
+    setSampleBusy(true)
+    setSampleRedactionBanner('')
+    try {
+      // Simulate raw Indian statement lines containing dummy PAN, IFSC, and 12-digit UTR — scrubbed locally in browser before upload
+      const rawSampleRows = [
+        { date: new Date().toISOString().slice(0, 10), type: 'DEBIT', amount: 199.0, desc: 'UPI/SPOTIFY INDIA/ABCDE1234F/HDFC0001234/987654321012' },
+        { date: new Date().toISOString().slice(0, 10), type: 'DEBIT', amount: 340.0, desc: 'UPI/SWIGGY INSTAMART/PAN ABCDE1234F/UTR 445566778899' },
+        { date: new Date().toISOString().slice(0, 10), type: 'CREDIT', amount: 120.0, desc: 'UPI/ZOMATO REFUND/IFSC HDFC0001234/REF1234567890' },
+      ]
+      const maskPiiLocally = (text: string) =>
+        text
+          .replace(/\b[A-Z]{5}[0-9]{4}[A-Z]\b/g, '[MASKED_PAN]')
+          .replace(/\b[A-Z]{4}0[A-Z0-9]{6}\b/g, '[MASKED_IFSC]')
+          .replace(/\b\d{10,}\b/g, '[MASKED_ID]')
+      const redactedRows = rawSampleRows.map((row) => ({
+        ...row,
+        desc: maskPiiLocally(row.desc),
+      }))
+      const res = await apiJson('/ingest/statement', {
+        source_label: 'judge_sample_statement_redacted.csv',
+        rows: redactedRows,
+      })
+      const imported = Number(getField(res, 'imported_count') || redactedRows.length)
+      setSampleRedactionBanner(`Browser PII Guard masked dummy PAN (ABCDE1234F), IFSC (HDFC0001234) & UTRs locally, then imported ${imported} rows via Sarvam Prism + 105B.`)
+      await loadLedger()
+      bumpLedgerVersion()
+      notify({ title: 'Sample statement ingested!', message: `${imported} PII-scrubbed rows added to your live ledger.`, tone: 'success' })
+    } catch (error) {
+      notify({ title: 'Sample statement failed', message: error instanceof Error ? error.message : 'Try again.', tone: 'error' })
+    } finally {
+      setSampleBusy(false)
+    }
+  }
+
   const parseSplit = async (event?: FormEvent) => {
     event?.preventDefault()
     if (!splitText.trim()) return
@@ -275,6 +312,17 @@ export default function SpeakPage() {
           <label className={`drop-zone ${receiptFile ? 'drop-has-file' : ''}`} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); const file = event.dataTransfer.files[0]; if (file && (file.type.startsWith('image/') || file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf'))) setReceiptFile(file); else if (file) notify({ title: 'Choose a PDF or image', message: 'Accepts PDF bank statements, receipts, and UPI screenshots.', tone: 'info' }) }}><input type="file" accept=".pdf,application/pdf,image/png,image/jpeg,image/webp,image/*" onChange={(e) => setReceiptFile(e.target.files?.[0] || null)} /><span className="drop-icon"><FileImage size={20} /></span><strong>{receiptFile ? receiptFile.name : 'Drop a PDF or image, or browse'}</strong><small>PDF, PNG, JPG, WEBP · UPI screenshots & bank statements</small></label>
           <button type="submit" className="button button-secondary button-wide" disabled={!receiptFile || receiptBusy}>{receiptBusy ? <Spinner label="Reading document…" /> : <>Extract transactions <ScanLine size={15} /></>}</button>
         </form>
+        <div className="judge-preset-wrap">
+          <button
+            type="button"
+            className="button button-mint button-small button-wide"
+            onClick={() => void runSampleStatementPreset()}
+            disabled={sampleBusy}
+          >
+            {sampleBusy ? <Spinner label="Scrubbing PAN/IFSC & parsing…" /> : <>Try Sample Statement (with dummy PAN/IFSC) <ArrowUpRight size={14} /></>}
+          </button>
+          {sampleRedactionBanner && <p className="sample-redaction-note"><Check size={13} /> {sampleRedactionBanner}</p>}
+        </div>
         {Boolean(receiptPreview) && receiptExtractedList.length > 0 && <div className="preview-box">
           <div className="preview-head"><strong>{isPdfStatement ? `${receiptExtractedList.length} statement rows found` : 'Looks right?'}</strong><Badge color="mint">DOCUMENT AI · PII-SCRUBBED</Badge></div>
           <div className="split-people">

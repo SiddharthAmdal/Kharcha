@@ -1,12 +1,12 @@
-import { useState, type FormEvent } from 'react'
-import { Bot, Brain, HeartHandshake, Send, ShieldCheck, Sparkles, Volume2 } from 'lucide-react'
-import { apiForm, apiJson, asRecord, displayText, getField } from '../api/client'
+import { useEffect, useState, type FormEvent } from 'react'
+import { AlertTriangle, Bot, Brain, HeartHandshake, Send, ShieldCheck, Sparkles, Volume2 } from 'lucide-react'
+import { api, apiForm, apiJson, asRecord, displayText, getField } from '../api/client'
 import type { AssistantResponse } from '../api/types'
 import { useSession } from '../context/SessionContext'
-import { AudioButton, Badge, Card, Eyebrow, Spinner } from '../components/ui'
+import { AudioButton, Badge, Card, Eyebrow, Money, Spinner } from '../components/ui'
 import { VoiceRecorder } from '../components/VoiceRecorder'
 
-const starters = ['What is my safe to spend right now?', 'Where is my cash going?']
+const starters = ['Can I afford ₹3,500 sneakers?', 'Roast my Swiggy spends', 'What have I regretted?']
 const personas = [
   { id: 'strict_ca', label: 'Strict CA', tagline: 'Receipts. Budgets. No excuses.', symbol: '₹', color: 'lavender' },
   { id: 'desi_mom', label: 'Desi Mom', tagline: 'Beta, this is not how savings work.', symbol: '✿', color: 'saffron' },
@@ -18,11 +18,16 @@ function answerText(value: unknown) {
 }
 
 export default function AskPage() {
-  const { notify, language, chatMessages: messages, setChatMessages: setMessages, latestRoast: roast, setLatestRoast: setRoast } = useSession()
+  const { notify, language, ledgerVersion, chatMessages: messages, setChatMessages: setMessages, latestRoast: roast, setLatestRoast: setRoast } = useSession()
   const [question, setQuestion] = useState('')
   const [asking, setAsking] = useState(false)
   const [roastBusy, setRoastBusy] = useState(false)
   const [persona, setPersona] = useState('strict_ca')
+  const [regrets, setRegrets] = useState<unknown>(null)
+
+  useEffect(() => {
+    void api('/insights/regrets').then(setRegrets).catch(() => setRegrets(null))
+  }, [ledgerVersion])
 
   const ask = async (prompt: string, voiceFile?: File) => {
     if (!prompt.trim() && !voiceFile) return
@@ -90,9 +95,21 @@ export default function AskPage() {
   const roastData = asRecord(roast)
   const roastCut = displayText(getField(roastData, 'actionable_cut'), '')
   const roastLang = displayText(getField(roastData, 'language_code'), language)
+  const regretData = asRecord(regrets)
+  const regretTotal = Number(regretData.regret_total || 0)
+  const regretCount = Number(regretData.regret_count || 0)
 
   return <div className="page-stack">
     <div className="page-heading"><div><div className="eyebrow"><span className="eyebrow-dot mint" /> YOUR SNAPSHOT. STRAIGHT ANSWERS.</div><h1>Ask <span className="accent-underline">Kharcha.</span></h1><p>Grounded in your ledger, not internet money advice.</p></div><Badge color="mint"><ShieldCheck size={13} /> YOUR DATA ONLY</Badge></div>
+    {regretTotal > 0 && (
+      <div
+        className="regret-memory-banner"
+        title="Kharcha remembers your flagged regrets and cites them when warning you about new impulse purchases."
+      >
+        <AlertTriangle size={15} />
+        <span><strong>Regret Memory active:</strong> <Money value={regretTotal} /> across {regretCount} regretted buy{regretCount === 1 ? '' : 's'} — Kharcha uses this to warn you before future impulse buys.</span>
+      </div>
+    )}
     <div className="ask-grid">
       <Card className="chat-card">
         <div className="section-head"><div><Eyebrow icon={<Bot size={14} />}>MONEY QUESTIONS, NO SIDE-EYE</Eyebrow><h2>Ask your co-pilot</h2></div><Badge color="indigo">SNAPSHOT GROUNDED</Badge></div>

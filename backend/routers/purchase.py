@@ -31,7 +31,11 @@ from backend.schemas.purchase import (
     PurchaseOverrideRequest,
     PurchaseOverrideResponse,
 )
-from backend.services.finance_engine import compute_purchase_affordability, format_iso_utc
+from backend.services.finance_engine import (
+    compute_purchase_affordability,
+    compute_regret_summary,
+    format_iso_utc,
+)
 from backend.services.pii_guard import scrub_pii
 from backend.services.sarvam_service import SUPPORTED_LANGUAGES, sarvam_service
 
@@ -55,6 +59,7 @@ def _parse_enum_or_422(enum_cls, raw_val: str, field_name: str):
 
 
 @router.post("/assess", response_model=PurchaseAssessResponse)
+@router.post("/evaluate", response_model=PurchaseAssessResponse, include_in_schema=True)
 async def assess_purchase(
     request: Request,
     session_id: str = Depends(get_session_id),
@@ -190,6 +195,11 @@ async def assess_purchase(
         amount=float(amount),
         account=account.value,
     )
+    regret_summary = compute_regret_summary(db, session_id)
+    matching_regret = next(
+        (r for r in regret_summary["recent_regrets"] if r["category"] == category.value),
+        regret_summary["recent_regrets"][0] if regret_summary["recent_regrets"] else None,
+    )
 
     item_summary_dict = {
         "item_name": item_name,
@@ -197,13 +207,32 @@ async def assess_purchase(
         "category": category.value,
         "account": account.value,
         "urgency": urgency.value,
+        "regret_memory": {
+            "regret_count": regret_summary["regret_count"],
+            "regret_total": regret_summary["regret_total"],
+            "top_regret_item": matching_regret["merchant"] if matching_regret else None,
+            "top_regret_note": matching_regret.get("note") if matching_regret else None,
+        },
     }
 
     decision = sarvam_service.assess_purchase_decision(item_summary_dict, affordability_dict)
     recommendation: Recommendation = decision["recommendation"]
     probabilities = decision["probabilities"]
-    explanation_dict = decision["explanation"]
+    explanation_dict = dict(decision["explanation"])
     fallback_used = bool(decision["fallback_used"]) or ocr_fallback
+
+    # Weaponize past regrets on WAIT/AVOID verdicts so the user gets a receipt-backed reminder
+    if (
+        recommendation in (Recommendation.WAIT, Recommendation.AVOID)
+        and regret_summary["regret_total"] > 0
+        and "regret" not in (explanation_dict.get("reasoning") or "").lower()
+    ):
+        top_item_str = f" — including {matching_regret['merchant']}" if matching_regret else ""
+        regret_line = (
+            f" Regret check: you already regretted ₹{round(regret_summary['regret_total']):,} "
+            f"across {regret_summary['regret_count']} buy(s){top_item_str}."
+        )
+        explanation_dict["reasoning"] = f"{explanation_dict.get('reasoning', '').strip()}{regret_line}".strip()
 
     now = datetime.now(timezone.utc)
     assessment_id = f"asmt_{uuid.uuid4().hex[:10]}"

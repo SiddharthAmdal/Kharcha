@@ -605,3 +605,48 @@ a { color: inherit; text-decoration: none; }
   .goal-draft-row { grid-template-columns: 1fr 1fr; }
   .account-cta-btn span { display: none; }
 }
+
+
+/* Push 2: Regret Tracking, Financial Personality, Anomalies, 30/60/90 Forecast & Judge Presets */
+.anomaly-block { margin-top: 12px; padding-top: 10px; border-top: 1.5px dashed #dcd4c7; }
+.anomaly-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; font-size: 11px; color: var(--ink); }
+.anomaly-head strong { display: inline-flex; align-items: center; gap: 5px; }
+.anomaly-list { display: flex; flex-direction: column; gap: 6px; }
+.anomaly-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 9px; border: 1px solid #e5ddd0; border-radius: 10px; background: #fffbf4; }
+.anomaly-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.anomaly-copy strong { font-size: 12px; color: var(--ink); }
+.anomaly-copy small { font-size: 10px; color: #6c665d; }
+.anomaly-right { display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; }
+
+.personality-card { background: linear-gradient(135deg, #fffdf7 0%, #fff7eb 100%); }
+.personality-title { display: flex; align-items: flex-start; gap: 12px; }
+.personality-emoji { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border: 2px solid var(--ink); border-radius: 12px; background: #fff; font-size: 22px; flex-shrink: 0; }
+.personality-tagline { margin: 4px 0 0; font-size: 12px; color: #5f5b54; }
+.personality-traits { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+.personality-trait { display: flex; gap: 8px; padding: 10px; border: 1.5px solid #e4dccf; border-radius: 11px; background: #fffdf9; }
+.personality-trait span { font-family: 'JetBrains Mono', monospace; font-size: 10px; font-weight: 700; color: var(--orange); }
+.personality-trait p { margin: 0; font-size: 11px; line-height: 1.45; color: var(--ink); }
+.personality-roast { margin: 0; padding: 10px 12px; border-left: 3px solid var(--orange); border-radius: 0 10px 10px 0; background: #fff4e8; font-size: 12px; font-style: italic; color: var(--ink); }
+
+.regret-memory-pill, .regret-memory-banner { display: inline-flex; align-items: center; gap: 7px; margin-top: 6px; padding: 6px 10px; border: 1.5px solid #f0c2bc; border-radius: 10px; background: #fff3f1; color: #8c2318; font-size: 11px; }
+.regret-memory-banner { display: flex; width: 100%; margin-top: 0; padding: 9px 12px; }
+.expense-row-regretted { border-color: #ef9a9a !important; background: #fff8f7 !important; }
+.regret-note-tag { color: #b42318; font-style: italic; font-size: 10px; }
+.regret-toggle-btn { padding: 4px 9px; border: 1px solid #d4ccc0; border-radius: 999px; background: #fff; color: #5f5b54; font-size: 10px; font-weight: 600; cursor: pointer; }
+.regret-toggle-btn:hover { border-color: #b42318; color: #b42318; }
+.regret-toggle-active { border-color: #b42318; background: #feeceb; color: #b42318; }
+.regret-note-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+
+.judge-preset-wrap { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.sample-redaction-note { display: flex; align-items: flex-start; gap: 6px; margin: 0; padding: 8px 10px; border: 1px solid #b6e3c6; border-radius: 9px; background: #ecfdf3; color: #166534; font-size: 11px; line-height: 1.4; }
+
+.forecast-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.forecast-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+.forecast-metric { display: flex; flex-direction: column; gap: 4px; padding: 11px; border: 1.5px solid #ded7cb; border-radius: 11px; background: #fffdf9; }
+.forecast-metric span { font-size: 10px; color: #6c665d; text-transform: uppercase; letter-spacing: .04em; }
+.forecast-metric .money, .forecast-metric strong { font-family: 'Space Grotesk', sans-serif; font-size: 17px; font-weight: 700; color: var(--ink); }
+.forecast-goal-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 10px; border-top: 1px solid #e6dfd3; font-size: 12px; color: #5f5b54; }
+@media (max-width: 780px) {
+  .personality-traits { grid-template-columns: 1fr; }
+  .forecast-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

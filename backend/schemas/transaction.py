@@ -32,6 +32,8 @@ class TransactionResponse(BaseModel):
     refund_of_id: Optional[str] = None
     commitment_id: Optional[str] = None
     date_confirmed: bool = True
+    is_regretted: bool = False
+    regret_note: Optional[str] = None
     created_at: str
 
 
@@ -93,6 +95,16 @@ class TransactionUpdateRequest(BaseModel):
 
 class TransactionDateConfirmRequest(BaseModel):
     date: date
+
+
+class TransactionRegretRequest(BaseModel):
+    is_regretted: bool
+    regret_note: Optional[str] = Field(default=None, max_length=300)
+
+
+class TransactionRegretResponse(BaseModel):
+    transaction: TransactionResponse
+    regret_summary: dict
 
 
 class TransactionMutationResponse(BaseModel):

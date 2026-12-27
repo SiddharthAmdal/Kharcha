@@ -19,6 +19,7 @@ from backend.seed import ensure_session_seeded
 from backend.services.finance_engine import (
     compute_financial_snapshot,
     compute_purchase_affordability,
+    compute_regret_summary,
     compute_splits_summary,
     format_iso_utc,
     record_transaction,
@@ -97,6 +98,8 @@ class VoiceContextResponse(BaseModel):
     pending_udhaar_owed_to_me: float = 0.0
     pending_udhaar_i_owe: float = 0.0
     active_shield_count: int = 0
+    regret_total: float = 0.0
+    regret_count: int = 0
     briefing_summary: str
 
 
@@ -191,6 +194,7 @@ def voice_get_context(
         .count()
     )
 
+    regrets = compute_regret_summary(db, uid)
     user_name = profile.name if profile else "Friend"
     first_name = user_name.split()[0] if user_name else "Friend"
     goal_bit = (
@@ -198,9 +202,14 @@ def voice_get_context(
         if top_goal_name
         else ""
     )
+    regret_bit = (
+        f" You have also flagged {_fmt_rupees(regrets['regret_total'])} across {regrets['regret_count']} regretted purchases."
+        if regrets["regret_total"] > 0
+        else ""
+    )
     briefing_summary = (
         f"Hi {first_name}, your safe to spend right now is {_fmt_rupees(snap.safe_to_spend)} "
-        f"with {_fmt_rupees(snap.bank_balance)} in bank and {_fmt_rupees(snap.cash_balance)} in cash{goal_bit}."
+        f"with {_fmt_rupees(snap.bank_balance)} in bank and {_fmt_rupees(snap.cash_balance)} in cash{goal_bit}.{regret_bit}"
     )
 
     return VoiceContextResponse(
@@ -215,6 +224,8 @@ def voice_get_context(
         pending_udhaar_owed_to_me=splits["total_owed_to_you"],
         pending_udhaar_i_owe=splits["total_you_owe"],
         active_shield_count=active_shield_count,
+        regret_total=regrets["regret_total"],
+        regret_count=regrets["regret_count"],
         briefing_summary=briefing_summary,
     )
 
@@ -252,6 +263,19 @@ def voice_evaluate_purchase(
     if primary_goal and float(primary_goal.monthly_pledge) > 0 and delays_goal_by > 0:
         goal_delay_days = int(round((delays_goal_by / float(primary_goal.monthly_pledge)) * 30.0))
 
+    regrets = compute_regret_summary(db, uid)
+    req_cat = _normalize_category(payload.category).value
+    matching_regret = next(
+        (r for r in regrets["recent_regrets"] if r["category"] == req_cat),
+        regrets["recent_regrets"][0] if regrets["recent_regrets"] else None,
+    )
+    regret_reminder = ""
+    if verdict in ("WAIT", "AVOID") and regrets["regret_total"] > 0:
+        item_clause = f" including {matching_regret['merchant']}" if matching_regret else ""
+        regret_reminder = (
+            f" You already regretted {_fmt_rupees(regrets['regret_total'])} of impulse buys this month{item_clause}."
+        )
+
     if verdict == "BUY":
         spoken_advice = (
             f"You can comfortably afford {payload.item_name} for {_fmt_rupees(payload.amount)}. "
@@ -265,13 +289,13 @@ def voice_evaluate_purchase(
         )
         spoken_advice = (
             f"I recommend waiting on {payload.item_name} for {_fmt_rupees(payload.amount)}. "
-            f"It leaves your safe to spend at {_fmt_rupees(safe_after)}{delay_note}. "
+            f"It leaves your safe to spend at {_fmt_rupees(safe_after)}{delay_note}.{regret_reminder} "
             f"Want me to lock it in your 48 hour Impulse Shield?"
         )
     else:
         spoken_advice = (
             f"Better avoid buying {payload.item_name} for {_fmt_rupees(payload.amount)} right now. "
-            f"It goes {_fmt_rupees(shortfall)} beyond your safe to spend and puts your reserve at risk. "
+            f"It goes {_fmt_rupees(shortfall)} beyond your safe to spend and puts your reserve at risk.{regret_reminder} "
             f"Let's park it in your 48 hour Impulse Shield instead."
         )
 

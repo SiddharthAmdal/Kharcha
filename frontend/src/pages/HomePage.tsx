@@ -64,10 +64,16 @@ function normalizeLeaks(payload: unknown): LeakDisplayRow[] {
 }
 
 export default function HomePage() {
-  const { notify, setApiOnline, language, ledgerVersion } = useSession()
+  const { notify, setApiOnline, language, ledgerVersion, currentUser } = useSession()
   const [dashboard, setDashboard] = useState<unknown>(null)
   const [leaks, setLeaks] = useState<LeakDisplayRow[]>([])
+  const [anomalies, setAnomalies] = useState<unknown[]>([])
+  const [regrets, setRegrets] = useState<unknown>(null)
+  const [personality, setPersonality] = useState<unknown>(null)
   const [shield, setShield] = useState<unknown[]>([])
+  const [regretDraftId, setRegretDraftId] = useState<string | null>(null)
+  const [regretNoteDraft, setRegretNoteDraft] = useState('')
+  const [regretBusyId, setRegretBusyId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [trueSafe, setTrueSafe] = useState(false)
@@ -99,10 +105,12 @@ export default function HomePage() {
   const refresh = useCallback(async () => {
     setLoading(true)
     setLoadError('')
-    const [dashResult, leakResult, shieldResult] = await Promise.allSettled([
+    const [dashResult, leakResult, shieldResult, regretResult, personalityResult] = await Promise.allSettled([
       api<DashboardResponse>('/dashboard'),
       api<LeaksResponse>('/insights/leaks'),
       api<ShieldResponse>('/shield'),
+      api('/insights/regrets'),
+      api(`/insights/personality?language_code=${encodeURIComponent(language)}`),
     ])
     if (dashResult.status === 'fulfilled') {
       setDashboard(dashResult.value)
@@ -113,6 +121,9 @@ export default function HomePage() {
       setApiOnline(false)
     }
     setLeaks(leakResult.status === 'fulfilled' ? normalizeLeaks(leakResult.value) : [])
+    setAnomalies(leakResult.status === 'fulfilled' ? getList(leakResult.value, 'anomalies') : [])
+    setRegrets(regretResult.status === 'fulfilled' ? regretResult.value : null)
+    setPersonality(personalityResult.status === 'fulfilled' ? personalityResult.value : null)
     const allShield = shieldResult.status === 'fulfilled' ? getList(shieldResult.value, 'items', 'shield_items', 'active_items', 'data') : []
     const activeShield = allShield.filter((entry) => {
       const st = String(getField(entry, 'status') || 'cooling_off').toLowerCase()
@@ -120,7 +131,7 @@ export default function HomePage() {
     })
     setShield(activeShield)
     setLoading(false)
-  }, [setApiOnline])
+  }, [setApiOnline, language])
 
   useEffect(() => { void refresh() }, [refresh, ledgerVersion])
 
@@ -154,6 +165,30 @@ export default function HomePage() {
   }, [expenseView, expenseDate, expenseRange, expenseCategory])
 
   useEffect(() => { void loadExpenses() }, [loadExpenses, ledgerVersion])
+
+  const saveRegretToggle = async (txnId: string, nextRegret: boolean, note?: string) => {
+    setRegretBusyId(txnId)
+    try {
+      const res = await apiJson(`/transactions/${encodeURIComponent(txnId)}/regret`, {
+        is_regretted: nextRegret,
+        regret_note: nextRegret ? (note ?? '').trim() || undefined : undefined,
+      }, 'PATCH')
+      const summary = getField(res, 'regret_summary')
+      if (summary) setRegrets(summary)
+      setRegretDraftId(null)
+      setRegretNoteDraft('')
+      await Promise.all([loadExpenses(), refresh()])
+      notify({
+        title: nextRegret ? 'Logged in Regret Memory' : 'Regret removed',
+        message: nextRegret ? 'Kharcha will use this to warn you before future impulse buys.' : undefined,
+        tone: nextRegret ? 'info' : 'success',
+      })
+    } catch (error) {
+      notify({ title: 'Could not update regret', message: error instanceof Error ? error.message : 'Try again.', tone: 'error' })
+    } finally {
+      setRegretBusyId(null)
+    }
+  }
 
   const confirmBacklogDate = async (txnId: string, fallbackDate: string) => {
     const chosenDate = backlogDates[txnId] || fallbackDate || new Date().toISOString().slice(0, 10)
@@ -317,10 +352,17 @@ export default function HomePage() {
   )
   const canPark = Boolean(getField(result, 'assessment_id')) && !result.excuse_evaluation
 
+  const regretData = asRecord(regrets)
+  const regretTotal = Number(regretData.regret_total || 0)
+  const regretCount = Number(regretData.regret_count || 0)
+  const personData = asRecord(personality)
+  const personTraits = getList(personData, 'traits').map((t) => String(t))
+  const heroFirstName = currentUser?.name?.split(' ')[0] || 'Aarav'
+
   return <div className="page-stack">
     <div className="page-heading">
-      <div><div className="eyebrow"><span className="eyebrow-dot orange" /> YOUR MONEY, YOUR CALL</div><h1>Hey, Aarav <span className="wave">✳</span></h1><p>A little clarity today. A bigger yes to your future.</p></div>
-      <Badge color="mint" className="page-live"><span className="live-dot" /> Privacy-first · demo wallet</Badge>
+      <div><div className="eyebrow"><span className="eyebrow-dot orange" /> YOUR MONEY, YOUR CALL</div><h1>Hey, {heroFirstName} <span className="wave">✳</span></h1><p>A little clarity today. A bigger yes to your future.</p></div>
+      <Badge color="mint" className="page-live"><span className="live-dot" /> {currentUser ? 'Privacy-first · personal ledger' : 'Privacy-first · demo wallet'}</Badge>
     </div>
 
     <div className="home-grid">
@@ -373,7 +415,32 @@ export default function HomePage() {
       <Card className="leaks-card">
         <div className="section-head"><div><Eyebrow icon={<Flame size={14} />}>THE SNEAKY STUFF</Eyebrow><h2>Silent leak alerts</h2></div><Badge color="red">NO JUDGEMENT</Badge></div>
         {loading ? <LoadingRows count={2} /> : leaks.length ? <div className="leak-list">{leaks.slice(0, 4).map((entry, index) => <div className="leak-row" key={entry.id}><span className={`leak-icon leak-${index % 3}`}>{index % 3 === 0 ? '◷' : index % 3 === 1 ? '↻' : '·'}</span><span className="leak-text"><strong>{entry.title}</strong><small>{entry.description}</small></span><span className="leak-amount"><Money value={entry.amount} /></span></div>)}</div> : <EmptyState title="No leaks spotted yet" detail={loadError ? 'Connect to your demo API to scan your spending patterns.' : 'Your real leak insights will show up here once the API has data.'} />}
-        <div className="model-footer"><Badge color="ink">SILENT LEAK DETECTOR</Badge><span>Spotted in your own spending data</span></div>
+        {anomalies.length > 0 && (
+          <div className="anomaly-block">
+            <div className="anomaly-head">
+              <strong><AlertTriangle size={13} /> Unusual Spikes &amp; Anomalies</strong>
+              <Badge color="saffron">{anomalies.length} FLAGGED</Badge>
+            </div>
+            <div className="anomaly-list">
+              {anomalies.slice(0, 3).map((item, idx) => {
+                const a = asRecord(item)
+                return (
+                  <div className="anomaly-row" key={String(a.transaction_id || idx)}>
+                    <div className="anomaly-copy">
+                      <strong>{displayText(a.merchant, 'Spike')}</strong>
+                      <small>{displayText(a.reason, 'Unusual transaction')}</small>
+                    </div>
+                    <div className="anomaly-right">
+                      <Badge color={String(a.direction) === 'credit' ? 'mint' : 'red'}>{displayText(a.multiplier, '2')}x</Badge>
+                      <Money value={a.amount} />
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        )}
+        <div className="model-footer"><Badge color="ink">SILENT LEAK &amp; ANOMALY DETECTOR</Badge><span>Spotted in your own spending data</span></div>
       </Card>
 
       <Card className="impulse-card">
@@ -434,11 +501,46 @@ export default function HomePage() {
       </Card>
     </div>
 
+    {Boolean(personData.archetype_name) && (
+      <Card className="personality-card">
+        <div className="section-head">
+          <div className="personality-title">
+            <span className="personality-emoji" aria-hidden="true">{displayText(personData.badge_emoji, '✨')}</span>
+            <div>
+              <Eyebrow icon={<Sparkles size={13} />}>FINANCIAL PERSONALITY · LEDGER ARCHETYPE</Eyebrow>
+              <h2>{displayText(personData.archetype_name)}</h2>
+              <p className="personality-tagline">{displayText(personData.tagline)}</p>
+            </div>
+          </div>
+          <Badge color={Number(personData.risk_score || 0) >= 60 ? 'red' : Number(personData.risk_score || 0) >= 40 ? 'saffron' : 'mint'}>
+            RISK SCORE {displayText(personData.risk_score, '0')}/100
+          </Badge>
+        </div>
+        <div className="personality-traits">
+          {personTraits.slice(0, 3).map((trait, i) => (
+            <div className="personality-trait" key={i}><span>0{i + 1}</span><p>{trait}</p></div>
+          ))}
+        </div>
+        {Boolean(personData.roast_one_liner) && (
+          <p className="personality-roast">“{displayText(personData.roast_one_liner)}”</p>
+        )}
+      </Card>
+    )}
+
     <Card className="expenses-section">
       <div className="section-head">
         <div>
           <Eyebrow icon={<ReceiptText size={14} />}>LIVE LEDGER · DETERMINISTIC SQLITE</Eyebrow>
           <h2>Expenses Made</h2>
+          {regretTotal > 0 && (
+            <div
+              className="regret-memory-pill"
+              title="Kharcha injects your Regret Memory into future impulse checks, Call Kharcha voice warnings, and roasts."
+            >
+              <AlertTriangle size={12} />
+              <span><strong>Regret Memory:</strong> <Money value={regretTotal} /> across {regretCount} buy{regretCount === 1 ? '' : 's'} · used to warn you before future impulse buys</span>
+            </div>
+          )}
         </div>
         <div className="expenses-tabs">
           <button
@@ -518,18 +620,60 @@ export default function HomePage() {
             const acct = String(r.account || 'bank').toLowerCase() === 'cash' ? 'Cash' : 'Bank / UPI'
             const cat = String(r.category || 'other').replace(/_/g, ' ')
             const txnDate = String(r.date || new Date().toISOString().slice(0, 10))
+            const isRegretted = Boolean(r.is_regretted)
+            const regretNote = typeof r.regret_note === 'string' ? r.regret_note : ''
+            const editingRegret = regretDraftId === txnId
             return (
-              <div className="expense-row" key={txnId}>
+              <div className={`expense-row ${isRegretted ? 'expense-row-regretted' : ''}`} key={txnId}>
                 <div className="expense-main">
                   <strong>{displayText(r.merchant, 'Expense')}</strong>
                   <div className="expense-meta">
                     <Badge color="cream">{cat}</Badge>
                     <Badge color={acct === 'Cash' ? 'saffron' : 'indigo'}>{acct}</Badge>
                     <span><Calendar size={11} style={{ display: 'inline', marginRight: 3 }} />{txnDate}</span>
+                    {isRegretted && regretNote && <span className="regret-note-tag">“{regretNote}”</span>}
                   </div>
+                  {editingRegret && (
+                    <div className="regret-note-inline">
+                      <input
+                        type="text"
+                        className="date-filter-input"
+                        value={regretNoteDraft}
+                        onChange={(e) => setRegretNoteDraft(e.target.value)}
+                        placeholder="Why did you regret it? (optional)"
+                      />
+                      <button
+                        type="button"
+                        className="button button-small button-primary"
+                        disabled={regretBusyId === txnId}
+                        onClick={() => void saveRegretToggle(txnId, true, regretNoteDraft)}
+                      >
+                        {regretBusyId === txnId ? <Spinner label="Saving…" /> : 'Save regret'}
+                      </button>
+                      <button type="button" className="text-button" onClick={() => setRegretDraftId(null)}>Cancel</button>
+                    </div>
+                  )}
                 </div>
                 <div className="expense-right">
                   <Money value={r.amount} />
+                  {expenseView === 'confirmed' && (
+                    <button
+                      type="button"
+                      className={`regret-toggle-btn ${isRegretted ? 'regret-toggle-active' : ''}`}
+                      disabled={regretBusyId === txnId}
+                      onClick={() => {
+                        if (isRegretted) {
+                          void saveRegretToggle(txnId, false)
+                        } else {
+                          setRegretDraftId(txnId)
+                          setRegretNoteDraft(regretNote || '')
+                        }
+                      }}
+                      title={isRegretted ? 'Click to unmark regret' : 'Mark as regretted purchase'}
+                    >
+                      {regretBusyId === txnId ? '…' : isRegretted ? 'Regretted ✓' : 'Regret'}
+                    </button>
+                  )}
                   {expenseView === 'backlog' && (
                     <div className="backlog-inline">
                       <input

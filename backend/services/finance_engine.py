@@ -397,6 +397,8 @@ def serialize_transaction(txn: Transaction) -> TransactionResponse:
         refund_of_id=txn.refund_of_id,
         commitment_id=txn.commitment_id,
         date_confirmed=bool(getattr(txn, "date_confirmed", True)),
+        is_regretted=bool(getattr(txn, "is_regretted", False)),
+        regret_note=getattr(txn, "regret_note", None),
         created_at=format_iso_utc(txn.created_at),
     )
 
@@ -760,6 +762,11 @@ def detect_silent_leaks(
     micro_total = sum(float(t.amount) for t in micro_txns)
     micro_merchants = list(dict.fromkeys(t.merchant for t in micro_txns))
 
+    anomalies = detect_transaction_anomalies(
+        all_txns=all_txns,
+        monthly_allowance=float(raw["monthly_allowance"]),
+    )
+
     return {
         "as_of": format_iso_utc(raw["now"]),
         "late_night_spends": {
@@ -779,6 +786,7 @@ def detect_silent_leaks(
             "merchants": micro_merchants,
         },
         "total_leak_exposure": round(late_night_total + recurring_monthly_total + micro_total, 2),
+        "anomalies": anomalies,
     }
 
 
@@ -1344,3 +1352,450 @@ def run_what_if_simulation(
         }
 
     raise APIError(422, "VALIDATION_ERROR", f"Unsupported scenario_type '{scenario_type}'.")
+
+
+# ---------------------------------------------------------------------------
+# Push 2: Regret Tracking, Anomaly Detection, Financial Personality & 30/60/90 Forecast
+# ---------------------------------------------------------------------------
+
+def _pretty_category_label(cat: str) -> str:
+    labels = {
+        "food_dining": "Food & Dining",
+        "groceries": "Groceries",
+        "transport": "Transport",
+        "rent_utilities": "Rent & Utilities",
+        "academics": "Academics",
+        "shopping": "Shopping",
+        "electronics": "Electronics",
+        "entertainment": "Entertainment",
+        "health": "Health",
+        "subscriptions": "Subscriptions",
+        "income_allowance": "Allowance",
+        "other": "Other",
+    }
+    return labels.get(cat, cat.replace("_", " ").title())
+
+
+def compute_regret_summary(
+    db: Session,
+    session_id: str,
+) -> Dict[str, Any]:
+    """
+    100% deterministic Regret Tracking summary for a user/session.
+    """
+    txns = (
+        db.query(Transaction)
+        .filter(
+            Transaction.session_id == session_id,
+            Transaction.is_duplicate.is_(False),
+        )
+        .order_by(Transaction.date.desc(), Transaction.created_at.desc())
+        .all()
+    )
+    regret_txns = [t for t in txns if bool(getattr(t, "is_regretted", False))]
+    regret_total = sum(float(t.amount) for t in regret_txns)
+
+    expense_total = sum(
+        float(t.amount)
+        for t in txns
+        if t.type in (TransactionType.EXPENSE.value, TransactionType.BILL_PAYMENT.value)
+    )
+    denom = max(expense_total, regret_total)
+    regret_rate_pct = (regret_total / denom * 100.0) if denom > 0 else 0.0
+
+    cat_totals: Dict[str, float] = defaultdict(float)
+    for t in regret_txns:
+        cat_totals[t.category] += float(t.amount)
+    top_regret_category = (
+        max(cat_totals.items(), key=lambda kv: kv[1])[0] if cat_totals else None
+    )
+
+    recent_regrets = [
+        {
+            "transaction_id": t.id,
+            "merchant": t.merchant,
+            "amount": round(float(t.amount), 2),
+            "category": t.category,
+            "date": t.date.isoformat(),
+            "note": getattr(t, "regret_note", None),
+        }
+        for t in regret_txns[:3]
+    ]
+
+    return {
+        "regret_count": len(regret_txns),
+        "regret_total": round(regret_total, 2),
+        "regret_rate_pct": round(regret_rate_pct, 1),
+        "top_regret_category": top_regret_category,
+        "recent_regrets": recent_regrets,
+    }
+
+
+def detect_transaction_anomalies(
+    all_txns: List[Transaction],
+    monthly_allowance: float = 0.0,
+) -> List[Dict[str, Any]]:
+    """
+    Deterministic anomaly detection across debits and credits:
+      - Category outlier: >= 2.2x category leave-one-out median OR > mean + 1.8*std (when category has >= 3 txns).
+      - Large single debit: expense > 25% of monthly budget (when monthly_allowance > 0).
+    """
+    import math
+    import statistics
+
+    non_dup = [t for t in all_txns if not t.is_duplicate]
+    grouped: Dict[Tuple[str, str], List[Transaction]] = defaultdict(list)
+
+    for txn in non_dup:
+        if txn.type in (TransactionType.EXPENSE.value, TransactionType.BILL_PAYMENT.value):
+            grouped[("debit", txn.category)].append(txn)
+        elif txn.type in (TransactionType.INCOME.value, TransactionType.REFUND.value):
+            grouped[("credit", txn.category)].append(txn)
+
+    flagged: Dict[str, Dict[str, Any]] = {}
+
+    for (direction, cat), group in grouped.items():
+        if len(group) < 3:
+            continue
+        amounts = [float(t.amount) for t in group]
+        for idx, txn in enumerate(group):
+            amt = amounts[idx]
+            others = [a for j, a in enumerate(amounts) if j != idx]
+            if not others:
+                continue
+            med = statistics.median(others)
+            mean_val = sum(others) / len(others)
+            variance = sum((a - mean_val) ** 2 for a in others) / len(others)
+            std_val = math.sqrt(variance)
+
+            is_median_spike = med > 0 and amt >= 2.2 * med
+            is_std_spike = std_val > 0 and amt > (mean_val + 1.8 * std_val) and amt >= 1.5 * mean_val
+            if is_median_spike or is_std_spike:
+                base = med if med > 0 else max(1.0, mean_val)
+                mult = round(amt / base, 1)
+                cat_label = _pretty_category_label(cat)
+                noun = "spend" if direction == "debit" else "credit"
+                flagged[txn.id] = {
+                    "transaction_id": txn.id,
+                    "merchant": txn.merchant,
+                    "category": cat,
+                    "amount": round(amt, 2),
+                    "direction": direction,
+                    "date": txn.date.isoformat(),
+                    "multiplier": mult,
+                    "reason": f"{mult}x your usual {cat_label} {noun}",
+                }
+
+    # Also flag unusually large single discretionary debits > 25% of monthly budget
+    if monthly_allowance > 0:
+        budget_threshold = 0.25 * monthly_allowance
+        for txn in non_dup:
+            if txn.id in flagged:
+                continue
+            if txn.type != TransactionType.EXPENSE.value:
+                continue
+            amt = float(txn.amount)
+            if amt > budget_threshold:
+                pct = round((amt / monthly_allowance) * 100.0, 1)
+                mult = round(amt / max(1.0, budget_threshold), 1)
+                flagged[txn.id] = {
+                    "transaction_id": txn.id,
+                    "merchant": txn.merchant,
+                    "category": txn.category,
+                    "amount": round(amt, 2),
+                    "direction": "debit",
+                    "date": txn.date.isoformat(),
+                    "multiplier": max(2.2, mult),
+                    "reason": f"{pct}% of your monthly budget in a single swipe",
+                }
+
+    results = sorted(
+        flagged.values(),
+        key=lambda x: (x["multiplier"], x["amount"]),
+        reverse=True,
+    )
+    return results[:8]
+
+
+def compute_financial_personality(
+    transactions: List[Transaction],
+    splits: List[SplitEntry],
+    profile: Optional[UserProfile],
+) -> Dict[str, Any]:
+    """
+    Pure deterministic Indian Financial Personality classifier grounded strictly in ledger stats.
+    """
+    non_dup = [t for t in transactions if not t.is_duplicate]
+    expenses = [
+        t
+        for t in non_dup
+        if t.type in (TransactionType.EXPENSE.value, TransactionType.BILL_PAYMENT.value)
+    ]
+    total_spent = sum(float(t.amount) for t in expenses)
+    monthly_allowance = float(profile.monthly_allowance) if profile else 0.0
+
+    # Signals
+    late_night = [
+        t
+        for t in expenses
+        if t.created_at is not None and (t.created_at.hour >= 23 or t.created_at.hour < 3)
+    ]
+    late_night_total = sum(float(t.amount) for t in late_night)
+
+    food_total = sum(float(t.amount) for t in expenses if t.category == Category.FOOD_DINING.value)
+    food_pct = (food_total / total_spent * 100.0) if total_spent > 0 else 0.0
+
+    weekend_txns = [t for t in expenses if t.date.weekday() in (5, 6)]
+    weekend_total = sum(float(t.amount) for t in weekend_txns)
+    weekend_pct = (weekend_total / total_spent * 100.0) if total_spent > 0 else 0.0
+
+    regretted = [t for t in non_dup if bool(getattr(t, "is_regretted", False))]
+    regret_total = sum(float(t.amount) for t in regretted)
+    regret_pct = (regret_total / total_spent * 100.0) if total_spent > 0 else 0.0
+
+    open_splits = [s for s in splits if not s.settled]
+    owed_to_you = sum(float(s.amount) for s in open_splits if s.direction == "owed_to_you")
+    you_owe = sum(float(s.amount) for s in open_splits if s.direction == "you_owe")
+
+    spend_ratio = (total_spent / monthly_allowance) if monthly_allowance > 0 else 0.0
+
+    # Risk score (0–100)
+    risk = 22.0
+    risk += min(30.0, regret_pct * 0.85)
+    risk += min(22.0, len(late_night) * 8.0)
+    risk += min(18.0, spend_ratio * 22.0)
+    risk += 8.0 if weekend_pct >= 45.0 else 0.0
+    risk_score = int(max(8, min(96, round(risk))))
+
+    # Deterministic archetype selection
+    if len(late_night) >= 2 or (late_night_total >= 400.0 and food_pct >= 25.0):
+        archetype_name = "Midnight Swiggy Bandit"
+        tagline = "Your willpower goes to sleep right around 11 PM."
+        badge_emoji = "🌙"
+        fallback_roast = (
+            f"₹{round(late_night_total):,} vanished between 11 PM and 3 AM—your kitchen misses you and so does your savings goal."
+        )
+    elif len(regretted) >= 3 and (regret_pct >= 25.0 or regret_total >= 1000.0):
+        archetype_name = "Impulse Collector"
+        tagline = "Add-to-cart is your cardio, regret is the cooldown."
+        badge_emoji = "🛍️"
+        fallback_roast = (
+            f"You flagged {len(regretted)} buys worth ₹{round(regret_total):,} as regrets—your 48-hour Impulse Shield is begging to be used."
+        )
+    elif owed_to_you >= 800.0 or (owed_to_you >= 400.0 and total_spent > 0 and owed_to_you >= 0.25 * total_spent):
+        archetype_name = "The Group Banker"
+        tagline = "Always saying 'I got this UPI', still waiting for the split back."
+        badge_emoji = "🤝"
+        fallback_roast = (
+            f"Friends currently owe you ₹{round(owed_to_you):,} in open udhaar—you're running a zero-interest college bank."
+        )
+    elif weekend_pct >= 45.0 and total_spent > 0:
+        archetype_name = "Weekend Splurger"
+        tagline = "Monk Monday through Friday, VIP bottle service by Saturday."
+        badge_emoji = "🎉"
+        fallback_roast = (
+            f"{round(weekend_pct)}% of your spending (₹{round(weekend_total):,}) happens on weekends—Friday night is taxing your whole month."
+        )
+    elif len(regretted) == 0 and len(late_night) == 0 and spend_ratio <= 0.45:
+        archetype_name = "Silent Strategist"
+        tagline = "Low drama, zero late-night leaks, high savings discipline."
+        badge_emoji = "♟️"
+        fallback_roast = (
+            f"Zero regrets and only ₹{round(total_spent):,} spent so far—honestly, even a strict CA would nod approvingly."
+        )
+    else:
+        archetype_name = "Balanced Builder"
+        tagline = "Mostly steady with a few cheeky treats along the way."
+        badge_emoji = "🧱"
+        fallback_roast = (
+            f"₹{round(total_spent):,} spent across {len(expenses)} purchases—trimming just the top food & impulse leaks will speed up your goal."
+        )
+
+    traits = [
+        f"Food & dining makes up {round(food_pct, 1)}% of spend (₹{round(food_total):,}) with {len(late_night)} late-night order(s) totaling ₹{round(late_night_total):,}.",
+        f"Regretted purchases: {len(regretted)} item(s) totaling ₹{round(regret_total):,} ({round(regret_pct, 1)}% of expenses).",
+        f"Weekend spend share is {round(weekend_pct, 1)}% (₹{round(weekend_total):,}); open udhaar splits: ₹{round(owed_to_you):,} owed to you, ₹{round(you_owe):,} you owe.",
+    ]
+
+    return {
+        "archetype_name": archetype_name,
+        "tagline": tagline,
+        "badge_emoji": badge_emoji,
+        "traits": traits,
+        "risk_score": risk_score,
+        "fallback_roast_one_liner": fallback_roast,
+    }
+
+
+def compute_financial_personality_for_session(
+    db: Session,
+    session_id: str,
+) -> Dict[str, Any]:
+    profile = db.query(UserProfile).filter(UserProfile.session_id == session_id).first()
+    txns = db.query(Transaction).filter(Transaction.session_id == session_id).all()
+    splits = db.query(SplitEntry).filter(SplitEntry.session_id == session_id).all()
+    return compute_financial_personality(txns, splits, profile)
+
+
+def compute_financial_forecast(
+    profile: Optional[UserProfile],
+    transactions: List[Transaction],
+    goals: List[SavingsGoal],
+    leaks: Dict[str, Any],
+    regrets: Dict[str, Any],
+    *,
+    starting_balance: Optional[float] = None,
+    unpaid_commitments: float = 0.0,
+    as_of: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """
+    Pure deterministic 30 / 60 / 90-day financial forecast across 3 scenarios:
+      1. Current Pace
+      2. Cut Leaks
+      3. Impulse Shield + Zero Regret
+    """
+    now = as_of or _utcnow()
+    today = now.date()
+    cycle_start, _cycle_end = get_cycle_bounds(today, profile.cycle_start_day if profile else 1)
+    elapsed_days = max(1, min(30, (today - cycle_start).days + 1))
+
+    non_dup = [t for t in transactions if not t.is_duplicate]
+    cycle_expenses = [
+        t
+        for t in non_dup
+        if t.type in (TransactionType.EXPENSE.value, TransactionType.BILL_PAYMENT.value)
+        and (cycle_start <= t.date <= today or t.source != TransactionSource.SEED.value)
+    ]
+    cycle_spent = sum(float(t.amount) for t in cycle_expenses)
+    monthly_allowance = float(profile.monthly_allowance) if profile else 0.0
+
+    # Derive starting_balance if not passed
+    if starting_balance is None:
+        opening_bank = float(profile.opening_bank_balance) if profile else 0.0
+        opening_cash = float(profile.opening_cash_balance) if profile else 0.0
+        starting_balance = max(0.0, opening_bank + opening_cash)
+
+    # Current daily burn rate (extrapolated to 30-day month)
+    daily_burn_current = cycle_spent / elapsed_days if cycle_spent > 0 else 0.0
+    monthly_burn_current = daily_burn_current * 30.0
+
+    # Scenario 2 savings: recurring monthly + late-night + 50% of micro spends
+    late_amt = float((leaks.get("late_night_spends") or {}).get("total_amount") or 0.0)
+    rec_amt = float((leaks.get("recurring_leaks") or {}).get("estimated_monthly_total") or 0.0)
+    micro_amt = float((leaks.get("micro_spend_leaks") or {}).get("total_amount") or 0.0)
+    leak_monthly_saving = min(monthly_burn_current, rec_amt + late_amt + (0.5 * micro_amt))
+
+    # Scenario 3 savings: regretted impulse spend pace + 50% of recurring leaks
+    regret_total = float(regrets.get("regret_total") or 0.0)
+    regret_monthly_pace = (regret_total / elapsed_days) * 30.0 if regret_total > 0 else 0.0
+    shield_monthly_saving = min(
+        monthly_burn_current,
+        max(regret_monthly_pace, leak_monthly_saving * 1.15) if (regret_monthly_pace > 0 or leak_monthly_saving > 0) else 0.0,
+    )
+
+    active_goals = [g for g in goals if g.is_active]
+    top_goal = active_goals[0] if active_goals else None
+    top_goal_name = top_goal.title if top_goal else None
+    top_goal_remaining = (
+        max(0.0, float(top_goal.target_amount) - float(top_goal.current_amount))
+        if top_goal
+        else 0.0
+    )
+    base_goal_pledge = float(top_goal.monthly_pledge) if top_goal else 0.0
+
+    def _project_scenario(
+        key: str,
+        label: str,
+        description: str,
+        monthly_saving_delta: float,
+        baseline_eta: Optional[int] = None,
+    ) -> Tuple[Dict[str, Any], Optional[int]]:
+        monthly_burn = max(0.0, monthly_burn_current - monthly_saving_delta)
+        daily_burn = monthly_burn / 30.0
+        net_monthly = monthly_allowance - unpaid_commitments - monthly_burn
+
+        d30 = starting_balance + net_monthly
+        d60 = starting_balance + (net_monthly * 2.0)
+        d90 = starting_balance + (net_monthly * 3.0)
+        runway = int(min(999, round(starting_balance / daily_burn))) if daily_burn > 0.01 else 999
+
+        eta_days: Optional[int] = None
+        if top_goal is not None and top_goal_remaining > 0:
+            effective_goal_monthly = base_goal_pledge + monthly_saving_delta
+            if effective_goal_monthly > 0:
+                eta_days = int(max(1, round((top_goal_remaining / effective_goal_monthly) * 30.0)))
+        elif top_goal is not None:
+            eta_days = 0
+
+        days_saved = 0
+        if baseline_eta is not None and eta_days is not None:
+            days_saved = max(0, baseline_eta - eta_days)
+
+        return (
+            {
+                "scenario_key": key,
+                "label": label,
+                "description": description,
+                "daily_burn_rate": round(daily_burn, 2),
+                "monthly_savings_delta": round(monthly_saving_delta, 2),
+                "day_30": round(d30, 2),
+                "day_60": round(d60, 2),
+                "day_90": round(d90, 2),
+                "runway_days": runway,
+                "top_goal_name": top_goal_name,
+                "top_goal_eta_days": eta_days,
+                "days_saved_on_goal": days_saved,
+            },
+            eta_days,
+        )
+
+    s1, base_eta = _project_scenario(
+        "current_pace",
+        "Current Pace",
+        "Extrapolated from your actual daily spending burn rate.",
+        0.0,
+        baseline_eta=None,
+    )
+    s2, _ = _project_scenario(
+        "cut_leaks",
+        "Cut Leaks",
+        "Eliminates detected recurring subscriptions, late-night orders, and half of micro-spends.",
+        leak_monthly_saving,
+        baseline_eta=base_eta,
+    )
+    s3, _ = _project_scenario(
+        "impulse_shield_zero_regret",
+        "Impulse Shield + Zero Regret",
+        "Redirects your regretted impulse spend pace directly into savings.",
+        shield_monthly_saving,
+        baseline_eta=base_eta,
+    )
+
+    return {
+        "as_of": format_iso_utc(now),
+        "starting_balance": round(starting_balance, 2),
+        "monthly_allowance": round(monthly_allowance, 2),
+        "top_goal_name": top_goal_name,
+        "top_goal_remaining": round(top_goal_remaining, 2),
+        "scenarios": [s1, s2, s3],
+    }
+
+
+def compute_financial_forecast_for_session(
+    db: Session,
+    session_id: str,
+    as_of: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    raw = _compute_raw_metrics(db, session_id, as_of=as_of)
+    leaks = detect_silent_leaks(db, session_id, as_of=as_of)
+    regrets = compute_regret_summary(db, session_id)
+    return compute_financial_forecast(
+        profile=raw["profile"],
+        transactions=raw["all_txns"],
+        goals=raw["goals"],
+        leaks=leaks,
+        regrets=regrets,
+        starting_balance=raw["total_available"],
+        unpaid_commitments=raw["reserved_commitments"],
+        as_of=as_of,
+    )

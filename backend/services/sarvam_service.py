@@ -653,9 +653,18 @@ class SarvamService:
         )
         return extracted, fallback_used
 
+    _PDF_META_NOISE_RE = re.compile(
+        r"\b(Length|Width|Height|BitsPerComponent|FlateDecode|ColorSpace|DeviceRGB|DeviceGray|"
+        r"MediaBox|CropBox|Resources|XObject|ExtGState|FontDescriptor|Subtype|Catalog|"
+        r"Type|Pages|Parent|Kids|Count|Filter|DecodeParms|Predictor|Columns|Colors|"
+        r"endobj|endstream|stream|startxref|xref|trailer|ObjStm|Producer|Creator|CreationDate|"
+        r"ModDate|Linearized|ImageB|ImageC|ImageI|ProcSet|ASCIIHexDecode|DCTDecode)\b",
+        re.IGNORECASE,
+    )
+
     @staticmethod
     def _fallback_parse_pdf_statement_text(raw_text: str, today: date) -> List[ExtractedReceiptData]:
-        """Pure-Python fallback parser for PDF bank statement text/table lines."""
+        """Pure-Python fallback parser for PDF bank statement text/table lines (hardened against PDF metadata)."""
         redacted = scrub_pii(raw_text)
         items: List[ExtractedReceiptData] = []
         line_pattern = re.compile(
@@ -667,8 +676,16 @@ class SarvamService:
             ln = line.strip()
             if not ln or len(ln) < 5:
                 continue
+            # Reject raw PDF object syntax / metadata noise (e.g., /Length 4096, /BitsPerComponent 8)
+            if ln.startswith(("%PDF-", "<<", ">>", "/")) or SarvamService._PDF_META_NOISE_RE.search(ln):
+                continue
+            if re.search(r"\b\d+\s+\d+\s+(obj|R)\b", ln):
+                continue
             m = line_pattern.search(ln)
             if not m:
+                continue
+            desc = m.group("desc").strip()
+            if SarvamService._PDF_META_NOISE_RE.search(desc) or len(re.sub(r"[^A-Za-z]", "", desc)) < 3:
                 continue
             try:
                 amt = float(m.group("amount").replace(",", ""))
@@ -689,7 +706,6 @@ class SarvamService:
                     except ValueError:
                         continue
 
-            desc = m.group("desc").strip()
             fb_class = SarvamService._fallback_classify_row("DEBIT", amt, desc)
             items.append(
                 ExtractedReceiptData(
@@ -734,17 +750,24 @@ class SarvamService:
         else:
             fallback_used = True
 
-        # Fallback: extract readable UTF-8/latin text streams directly from PDF bytes
+        # Fallback: extract readable UTF-8/latin text streams directly from PDF bytes (skipping PDF metadata lines)
         if not raw_text:
             decoded = file_bytes.decode("latin-1", errors="ignore")
-            raw_text = "\n".join(re.findall(r"[A-Za-z0-9₹.,:/@\- ]{8,}", decoded))[:8000]
+            candidate_lines = [
+                ln.strip()
+                for ln in re.findall(r"[A-Za-z0-9₹.,:/@\- ]{8,}", decoded)
+                if not SarvamService._PDF_META_NOISE_RE.search(ln)
+                and not ln.strip().startswith(("%PDF-", "/"))
+                and not re.search(r"\b\d+\s+\d+\s+(obj|R)\b", ln)
+            ]
+            raw_text = "\n".join(candidate_lines)[:8000]
 
         redacted_text = scrub_pii(raw_text)
         if not redacted_text.strip():
             raise APIError(
                 422,
                 "OCR_EXTRACTION_FAILED",
-                "Could not read transactions from this PDF. Please upload a clearer PDF statement or UPI screenshot.",
+                "We couldn't read clear transactions from this PDF (it may be scanned, encrypted, or corrupted). Try a clearer bank statement PDF, a UPI screenshot, or the 1-click Sample Statement.",
             )
 
         if client is not None and not fallback_used:
@@ -2281,6 +2304,50 @@ class SarvamService:
             logger.warning("sarvam-105b-conversations weekly briefing failed; using template fallback (%s)", type(exc).__name__)
 
         return self._fallback_weekly_briefing_script(digest_payload)
+
+    def generate_personality_roast(
+        self,
+        personality_summary: Dict[str, Any],
+    ) -> Tuple[str, bool]:
+        """
+        Generate a crisp, witty 1-line Indian financial personality roast using sarvam-105b-conversations
+        strictly grounded in deterministic `personality_summary` stats, with deterministic fallback.
+        """
+        fallback_line = str(
+            personality_summary.get("fallback_roast_one_liner")
+            or "Your wallet has main-character energy—now let's give your savings goal a plot twist."
+        )
+        client = self._get_client()
+        if client is None:
+            return fallback_line, True
+
+        system_prompt = (
+            "You are Kharcha writing ONE witty, warm, data-grounded 1-line roast (max 25 words) "
+            "for an Indian user's Financial Personality card in Roman English.\n"
+            "STRICT RULES:\n"
+            "- Quote ONLY numbers present in the input JSON. NEVER invent any rupee amount.\n"
+            '- Return STRICTLY JSON: {"roast_one_liner": "<single witty sentence>"}.'
+        )
+        try:
+            resp = client.chat.completions(
+                model="sarvam-105b-conversations",
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": json.dumps(personality_summary, ensure_ascii=False)},
+                ],
+                reasoning_effort="low",
+                max_tokens=512,
+                temperature=0.4,
+                request_options={"timeout_in_seconds": 10.0},
+            )
+            content = resp.choices[0].message.content or ""
+            parsed = self._extract_json_object(content)
+            if parsed and isinstance(parsed.get("roast_one_liner"), str) and parsed["roast_one_liner"].strip():
+                return parsed["roast_one_liner"].strip(), False
+        except Exception as exc:
+            logger.warning("Personality roast via 105B failed; using fallback (%s)", type(exc).__name__)
+
+        return fallback_line, True
 
 
 sarvam_service = SarvamService()
