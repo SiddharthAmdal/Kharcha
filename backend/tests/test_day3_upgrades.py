@@ -674,8 +674,12 @@ def test_root_health_and_cowork_weekly_digest_auth_and_payload(
     assert h.json() == {"status": "ok"}
 
     # Force deterministic fallback for briefing script so test runs offline
+    from backend.config import Settings
+    from backend.routers import cowork as cowork_router
+
     monkeypatch.setattr(sarvam_service, "_get_client", lambda: None)
     monkeypatch.delenv("COWORK_API_KEY", raising=False)
+    monkeypatch.setattr(cowork_router, "get_settings", lambda: Settings(cowork_api_key=""))
 
     # Unset COWORK_API_KEY -> open in local dev
     headers = {"X-Demo-Session": "cowork_digest_session"}
