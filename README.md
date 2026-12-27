@@ -1,135 +1,140 @@
-# Kharcha — Know How All Rupees Can Help
+# Kharcha — AI Financial Co-Pilot & Impulse-Pause Voice Agent
 
-> **An Indian pocket money co-pilot that intervenes *before* you swipe — built on 100% deterministic Python + SQLite math (zero LLM hallucination) with all 11/11 Sarvam AI products wired live end-to-end.**
+**Kharcha** (*Know How All Rupees Can Help*) is a personal spending co-pilot built for Indian college students and young earners competing in the **Sarvam AI Year-End Hackathon** (*Resolution 03: Save More Money*). Instead of showing passive expense charts *after* you overspend, Kharcha intervenes **before the swipe** using 100% deterministic Python + SQLite financial math (zero LLM arithmetic), **Regret Memory**, a **48-Hour Impulse Shield**, **30/60/90-day forecasting**, and all **11/11 Sarvam AI products** wired live end-to-end—including a hands-free **Call Kharcha** voice agent with real database read/write tools and **Indus Cowork** weekly digests.
 
-[![Live App](https://img.shields.io/badge/Live%20App-HTTPS%20on%20Railway-0F766E?style=for-the-badge)](https://kharcha-production-8d031281.up.railway.app)
+[![Live Demo](https://img.shields.io/badge/Live%20App-HTTPS%20on%20Railway-0F766E?style=for-the-badge)](https://kharcha-production-8d031281.up.railway.app)
 [![Demo Video](https://img.shields.io/badge/Demo%20Video-Watch%20Walkthrough-DC2626?style=for-the-badge)](https://drive.google.com/file/d/1RCRCGMkpJfDHHlu5F-2GQIFttzfP6WGB/view?usp=drive_link)
-[![11/11 Sarvam Products](https://img.shields.io/badge/Sarvam%20AI%20Stack-11%2F11%20Products%20Live-2563EB?style=for-the-badge)](#all-1111-sarvam-ai-products-integration-matrix)
-[![10 Indian Languages](https://img.shields.io/badge/Languages-English%20%2B%2010%20Indian%20Languages-D97706?style=for-the-badge)](#60-second-judge-walkthrough-try-it-live)
-[![Deterministic Math](https://img.shields.io/badge/Financial%20Math-100%25%20Deterministic%20Python%20%2B%20SQLite-059669?style=for-the-badge)](#engineering-privacy--polish-highlights)
-[![Tests](https://img.shields.io/badge/Pytest-48%2F48%20Passing-16A34A?style=for-the-badge)](#automated-testing--verification)
+[![11/11 Sarvam Products](https://img.shields.io/badge/Sarvam%20AI%20Stack-11%2F11%20Live%20Products-2563EB?style=for-the-badge)](#sarvam-ai-integration-1111-products-live)
+[![Tests](https://img.shields.io/badge/Pytest-59%2F59%20Passing-16A34A?style=for-the-badge)](#local-setup-environment-variables--verification)
 
-### Instant Judge Links
 | Resource | Link |
 | :--- | :--- |
-| **Live App (HTTPS)** | https://kharcha-production-8d031281.up.railway.app |
+| **Live Production App (HTTPS)** | https://kharcha-production-8d031281.up.railway.app |
 | **Health Check** | https://kharcha-production-8d031281.up.railway.app/health |
-| **Interactive API Docs** | https://kharcha-production-8d031281.up.railway.app/docs |
+| **Interactive Swagger Docs** | https://kharcha-production-8d031281.up.railway.app/docs |
 | **Demo Video** | https://drive.google.com/file/d/1RCRCGMkpJfDHHlu5F-2GQIFttzfP6WGB/view?usp=drive_link |
-| **Status** | **Shipped** · 11/11 Sarvam Products Live · Auto-Seeded Demo Ledger (No Login Required) |
 
-*(Positioning: Kharcha is built for the Sarvam AI Year-End Hackathon — **Resolution 03: Save More Money**. It is a personal spending coach and reality-check companion, not a SEBI-registered investment or tax advisor.)*
-
----
-
-## 60-Second Judge Walkthrough (Try It Live)
-
-Open **https://kharcha-production-8d031281.up.railway.app** — no signup or setup required. Every visitor gets an isolated `X-Demo-Session` pre-seeded with **Aarav Sharma's** Bengaluru college ledger (`₹6,600` Bank/UPI, `₹850` Cash, `₹3,700` unpaid PG/mess commitments, `₹1,000` emergency reserve, `₹500` Coding Laptop pledge → **`₹2,250` Safe-to-Spend**, plus 2 college *udhaar* splits, late-night orders, and a flagged duplicate).
-
-1. **Switch Indian Languages (Mayura + Bulbul v4 Flash):** Use the language picker in the top bar to switch between English and **10 Indian languages** (`hi-IN`, `ta-IN`, `te-IN`, `kn-IN`, `ml-IN`, `mr-IN`, `bn-IN`, `gu-IN`, `pa-IN`, `od-IN`), then click **Play weekly brief** to hear a grounded, translated 30-second briefing.
-2. **2-Second Hinglish Voice Expense Logging + Date Backlog (Saaras v4):** Open **Speak & Log** (`/speak`), record or type *"spent 2000 via UPI on groceries and 80 in cash on auto"*, preview the automatic `Bank / UPI` vs `Cash` split, confirm, and watch **Home** balances and the **Date Backlog** update live.
-3. **Bank Statement / UPI Screenshot Extraction (Document AI + PII Guard):** In **Speak & Log**, upload a UPI payment screenshot or PDF bank statement — sensitive identifiers (PAN, IFSC, UTR, account numbers, emails) are scrubbed before ingestion and extracted rows flow directly into Safe-to-Spend and Silent Leaks.
-4. **Udhaar / Friend Splits + SQL-Grounded Ask Kharcha (Sarvam 105B + Bulbul v4 Flash):** Toggle **After Splits** on **Home** to see net `true_safe_to_spend_after_splits` (both *owed to you* and *you owe*), then open **Ask Kharcha** (`/ask`) to ask *"What is my safe to spend right now?"* by text or voice and play the spoken response.
-5. **Roast Arena + Instant Voice Cloning + 48-Hour Impulse Shield (Token Factory + Content Studio + Prism + Dictate):** Run a leak-aware **Strict CA / Desi Mom / Brutally Honest** roast in **Ask Kharcha**, then open **Voice & What-if** (`/studio`) to clone a 10–15s voice clip, evaluate a `₹2,500` purchase with calibrated `BUY / WAIT / AVOID` probabilities, test the **"Convince Me First"** voice override, or park it in the **48-Hour Impulse Shield** and click **I Resisted → Boost Goal** on **Home**.
-6. **Live "Call Kharcha" Voice Agent + Indus Cowork Weekly Digest (Voice Agents + Cowork):** Click the **Call Kharcha** button in the bottom-right corner for a live hands-free voice call over same-origin `/api/sarvam/`, and inspect `GET /api/v1/cowork/weekly-digest` — the deterministic Custom API powering our deployed **Kharcha Spend Watch** Indus Cowork agent with Gmail weekly digest delivery.
+*(Kharcha is a personal spending coach and reality-check companion, not a SEBI-registered investment or tax advisor.)*
 
 ---
 
-## All 11/11 Sarvam AI Products Integration Matrix
+## Try It in 60 Seconds
 
-All core Sarvam SDK (`sarvamai==0.1.52`) calls are centralized in [`backend/services/sarvam_service.py`](backend/services/sarvam_service.py) with strict timeouts and deterministic fallbacks, complemented by dedicated server passthrough and Cowork routers.
+Open **https://kharcha-production-8d031281.up.railway.app** — no login wall required:
 
-| # | Sarvam Product | Feature in Kharcha | Verified Code & Endpoint(s) | Live Verification |
-| :-: | :--- | :--- | :--- | :--- |
-| **1** | **Sarvam 105B** (`sarvam-105b-conversations`) | Merchant cleanup, receipt/statement structuring, Hinglish cash & *udhaar* NLU, grounded purchase explanations, SQL-grounded assistant, and 30s weekly briefing script (`reasoning_effort="low"`, `max_tokens=1024`) | [`backend/services/sarvam_service.py`](backend/services/sarvam_service.py) (`client.chat.completions`) · `POST /api/v1/ingest/*`, `/api/v1/cash/checkin/parse`, `/api/v1/splits/parse`, `/api/v1/purchase/*`, `/api/v1/assistant/*`, `GET /api/v1/briefing/weekly` | Verified live (`fallback_used: false`, zero hallucinated rupees) |
-| **2** | **Sarvam Prism** (`sarvam-prism`) | ~44ms calibrated transaction classification (`type` + `category`), impulse purchase `BUY / WAIT / AVOID` probabilities summing to `1.0`, and override excuse scoring | [`backend/services/sarvam_service.py`](backend/services/sarvam_service.py) (`client.decisions.create`) · `POST /api/v1/ingest/statement`, `POST /api/v1/purchase/assess`, `POST /api/v1/purchase/{assessment_id}/override` | Verified live (`fallback_used: false`, calibrated probabilities sum to `1.0`) |
-| **3** | **Document AI / Sarvam Vision** | In-memory OCR for UPI payment screenshots, shop receipts, e-commerce product pages, and multi-row PDF bank statements (never written to disk) | [`backend/services/sarvam_service.py`](backend/services/sarvam_service.py) (`client.doc_ai.parse` → `get_status` → `get_results`) · `POST /api/v1/ingest/receipt`, `POST /api/v1/purchase/assess` (`multipart/form-data`) | Verified live + covered by multi-row PDF & receipt tests |
-| **4** | **Saaras v4 (STT)** (`saaras:v4`, `mode="codemix"`) | Hinglish + Indian English voice transcription for Cash Check-In, Udhaar/Splits voice logging, and Ask Kharcha voice queries (16kHz mono PCM WAV from browser) | [`backend/services/sarvam_service.py`](backend/services/sarvam_service.py) (`client.speech_to_text.transcribe`), [`frontend/src/components/VoiceRecorder.tsx`](frontend/src/components/VoiceRecorder.tsx) · `POST /api/v1/cash/checkin/parse`, `POST /api/v1/splits/parse`, `POST /api/v1/assistant/voice` | Verified live round-trip (WAV → Hinglish transcript → structured items) |
-| **5** | **Bulbul v4 Flash (TTS)** (`bulbul:v4-flash`) | Low-latency spoken responses across English + 10 Indian languages with native regional speakers and `_humanize_for_tts` sanitization | [`backend/services/sarvam_service.py`](backend/services/sarvam_service.py) (`client.text_to_speech.convert`) · `/api/v1/assistant/voice`, `/api/v1/assistant/query`, `/api/v1/assistant/roast`, `/api/v1/purchase/*`, `/api/v1/briefing/weekly` | Verified live (`tts_available: true`, non-empty WAV base64) |
-| **6** | **Mayura (Translate)** (`mayura:v1`, `mode="modern-colloquial"`) | On-the-fly colloquial translation of verdicts, assistant answers, roasts, and weekly briefings across 10 Indian languages (`hi-IN`, `ta-IN`, `te-IN`, `kn-IN`, `ml-IN`, `mr-IN`, `bn-IN`, `gu-IN`, `pa-IN`, `od-IN`) | [`backend/services/sarvam_service.py`](backend/services/sarvam_service.py) (`client.text.translate`), [`backend/routers/demo_profile.py`](backend/routers/demo_profile.py) · `GET /api/v1/languages`, `PATCH /api/v1/profile/language` | Verified live in Hindi (`hi-IN`) & Kannada (`kn-IN`) (`translation_fallback: false`) |
-| **7** | **Sarvam Dictate** | Keyterm-aware voice transcription for the *"Convince Me First"* override gate, dynamically seeded from SQLite goal names, commitments, and top merchants (`vocabulary=[{"word": ...}]`) | [`backend/services/sarvam_service.py`](backend/services/sarvam_service.py) (`client.dictate.transcribe`), [`backend/routers/purchase.py`](backend/routers/purchase.py) · `POST /api/v1/purchase/{assessment_id}/override` | Verified live with SQLite keyterms (`fallback_used: false`) |
-| **8** | **Token Factory** (`glm5.3-flash`) | Second-opinion *"Strict CA / Desi Mom / Brutally Honest"* spending roasts grounded strictly in live SQLite balances and deterministic silent leaks | [`backend/services/sarvam_service.py`](backend/services/sarvam_service.py) (`client.chat.completions_v2`), [`backend/routers/assistant.py`](backend/routers/assistant.py) · `POST /api/v1/assistant/roast` | Verified live (`fallback_used: false`, exact SQLite leak figures) |
-| **9** | **Content Studio (Instant Voice Cloning)** | *"Future-Self / Mom Mode"*: clones a 10–15s in-memory consent WAV clip so Impulse Shield warnings & weekly briefs speak in your own (or parent's) voice, with Bulbul fallback | [`backend/services/sarvam_service.py`](backend/services/sarvam_service.py) (`client.voice_cloning.create_voice` / `convert` / `delete_voice`), [`backend/routers/voice_clone.py`](backend/routers/voice_clone.py) · `POST/DELETE /api/v1/voice/clone`, `/api/v1/purchase/*` | Verified live (`create_voice` → `convert` → `delete_voice` round-trip) |
-| **10** | **Sarvam Voice Agents ("Call Kharcha")** | Embedded live voice agent widget (`@sarvam/voice-agents-embed@1.0.0`) with Level 1 same-origin server passthrough injecting `X-API-Key` server-side | [`backend/routers/voice_agent.py`](backend/routers/voice_agent.py) (`/api/sarvam/{path:path}`), [`frontend/index.html`](frontend/index.html), [`frontend/src/components/SarvamVoiceWidget.tsx`](frontend/src/components/SarvamVoiceWidget.tsx) | Verified live (`200 OK` signed `wss://apps.sarvam.ai/...` over HTTPS) |
-| **11** | **Indus Cowork ("Kharcha Spend Watch")** | Deterministic Custom API endpoint with optional `X-Cowork-Key` header auth + Cowork Skill powering the deployed `Kharcha Spend Watch` agent with Gmail connector for weekly digests | [`backend/routers/cowork.py`](backend/routers/cowork.py) (`GET /api/v1/cowork/weekly-digest`), [`cowork/kharcha-weekly-spend-watch/SKILL.md`](cowork/kharcha-weekly-spend-watch/SKILL.md) | Verified live + `X-Cowork-Key` auth & payload covered in pytest |
+1. **Instant Demo Mode (Aarav Sharma):** Land immediately on Aarav's auto-seeded Bengaluru student ledger (`₹6,600` Bank/UPI, `₹850` Cash, `₹3,700` unpaid PG/mess commitments, `₹1,000` emergency reserve, `₹500` Coding Laptop pledge → **`₹2,250` Safe-to-Spend**, plus 3 flagged regrets totaling `₹777`, open *udhaar* splits, and late-night orders). Click **Reset demo** anytime to restore the baseline.
+2. **Create Your Own Account (3-Step Onboarding):** Click **My Account / Sign Up** in the top bar → **1. Balances** (name, email, budget, Bank/UPI & Cash) → **2. Goals & Tags** (custom savings goals + category chips) → **3. Import (Optional)** (PII-scrubbed PDF/UPI screenshot). Click **Log out** anytime to switch back to Aarav's Demo Mode.
+3. **Weaponize Regret Memory & Impulse Shield:** On **Home**, flag any expense with **Regret** + a note, then test **"Should I buy this?"** (`₹2,500` headphones) — Kharcha cites your exact past regrets, lets you park it in the **48-Hour Impulse Shield**, or click **I resisted → Boost Goal**.
+4. **Speak & Log + 1-Click Sample Statement:** Open **Speak & Log** (`/speak`) to log mixed Hinglish voice spends (*"spent 2000 via UPI on groceries and 80 in cash on auto"*), track friend *udhaar* splits, or click **Try Sample Statement (with dummy PAN/IFSC)** to see browser-side PII masking + live ingestion.
+5. **Ask Kharcha, Roast Arena & 30/60/90 Forecast:** Open **Ask Kharcha** (`/ask`) and click a 1-click preset (*"Can I afford ₹3,500 sneakers?"*, *"Roast my Swiggy spends"*, *"What have I regretted?"*), or open **Voice & What-if** (`/studio`) to inspect the **30/60/90-Day Forecast** and clone a voice warning.
+6. **Call Kharcha Live:** Click **Call Kharcha** (bottom-right) to speak with our live Sarvam Samvaad voice agent — it automatically reads your real balances/regrets and writes expenses, splits, and 48-hour shield locks straight to SQLite.
 
 ---
 
-## System Architecture
+## Core Features & Push 2 Intelligence (Deterministic Backend)
 
-```mermaid
-flowchart TD
-    Browser["Browser SPA - React + TypeScript + Browser PII Guard + SarvamVoiceWidget"]
-    Railway["Single-Origin FastAPI Container on Railway - HTTPS"]
-    Static["Static SPA Assets - frontend/dist"]
-    PII["pii_guard.py - Defense-in-Depth PAN, IFSC, UTR, Email Scrubber"]
-    Engine["finance_engine.py - 100% Deterministic Safe-to-Spend, Leaks, Splits, What-If"]
-    DB[("Persistent SQLite Volume - /data/kharcha.db with Auto-Seed")]
-    Proxy["voice_agent.py - /api/sarvam/* Server-Side X-API-Key Passthrough"]
-    Sarvam["Sarvam AI Platform - 105B, Prism, Doc AI, Saaras, Bulbul, Mayura, Dictate, Token Factory, Voice Cloning, Voice Agents"]
-    Cowork["Indus Cowork - Kharcha Spend Watch Skill + Gmail Weekly Digest"]
+Every rupee calculation lives in [`backend/services/finance_engine.py`](backend/services/finance_engine.py) using unrounded intermediate floats and SQLite persistence — LLMs only coach, never calculate.
 
-    Browser -->|"HTTPS SPA + /api/v1/* + /api/sarvam/*"| Railway
-    Railway --> Static
-    Railway --> PII
-    PII --> Engine
-    Engine <--> DB
-    Engine -->|"Exact Math Snapshot"| Sarvam
-    Railway --> Proxy
-    Proxy -->|"X-API-Key Server-Side"| Sarvam
-    Cowork -->|"GET /api/v1/cowork/weekly-digest + X-Cowork-Key"| Railway
+- **Safe-to-Spend Engine:** Computes real spendable money (`max(0, (bank_balance + cash_balance) - reserved_commitments - emergency_reserve - pending_goal_contributions)`) plus `true_safe_to_spend_after_splits` (`max(0, safe_to_spend + total_owed_to_you - total_you_owe)`). ATM transfers and flagged duplicates are excluded from spend/income totals.
+- **Weaponized Regret Memory:** Flag any transaction via `PATCH /api/v1/transactions/{id}/regret` with a personal note (`GET /api/v1/insights/regrets`). Both **Ask Kharcha** (`POST /api/v1/purchase/evaluate`), **Roast Arena**, and **Call Kharcha** (`GET /api/v1/voice-tools/context`, `POST /api/v1/voice-tools/evaluate`) cite your exact past regretted spend when warning you about new impulse buys.
+- **48-Hour Impulse Shield:** Locks non-essential wants for 48 hours (`POST /api/v1/shield` or mid-call via voice) and lets users click **I resisted → Boost Goal** (`POST /api/v1/impulse/{id}/resist`) to redirect saved rupees directly into their top savings goal.
+- **Financial Personality & Silent Leak + Anomaly Alerts:** Deterministically classifies users into relatable Indian archetypes (*Midnight Swiggy Bandit*, *Impulse Collector*, *The Group Banker*, *Weekend Splurger*, *Silent Strategist*, *Balanced Builder*) via `GET /api/v1/insights/personality`, and flags late-night spends, recurring subscriptions, micro-spend leaks, and **Unusual Spikes & Anomalies** (`>= 2.2x` category median or `> 25%` of monthly budget) via `GET /api/v1/insights/leaks`.
+- **30/60/90-Day Forecast (Studio):** `GET /api/v1/insights/forecast` compares **Current Pace**, **Cut Leaks**, and **Impulse Shield + Zero Regret** across 30, 60, and 90 days with runway days, monthly savings delta, and exact `days_saved_on_goal`.
+- **Privacy-First Statement & Receipt Ingestion:** `POST /api/v1/ingest/statement` rejects raw file uploads (`400 RAW_STATEMENT_REJECTED`) and unmasked PAN/IFSC/UTR/emails (`422 PII_DETECTED`), while `POST /api/v1/ingest/receipt` processes UPI screenshots and PDF statements strictly in-memory with hardened PDF metadata filtering and a 1-click **Sample Statement (with dummy PAN/IFSC)** judge preset.
+
+---
+
+## Sarvam AI Integration (11/11 Products Live)
+
+### 1. Call Kharcha — Live Samvaad Voice Agent (`@sarvam/voice-agents-embed@1.0.0`)
+Embedded via [`frontend/index.html`](frontend/index.html) and [`frontend/src/components/SarvamVoiceWidget.tsx`](frontend/src/components/SarvamVoiceWidget.tsx), routed through our same-origin Level 1 FastAPI passthrough [`backend/routers/voice_agent.py`](backend/routers/voice_agent.py) (`/api/sarvam/{path:path}`) so `SARVAM_VOICE_AGENTS_API_KEY` never reaches the browser.
+
+#### 5 Live Voice Agent Database Tools (`backend/routers/voice_tools.py`)
+All 5 tools are protected by constant-time `X-Voice-Agent-Key` authentication (open in local dev when `VOICE_AGENT_TOOLS_KEY` is unset) and operate strictly on deterministic SQLite records:
+
+| Samvaad Tool Name | Endpoint | Reads / Writes |
+| :--- | :--- | :--- |
+| `get_user_financial_context` | `GET /api/v1/voice-tools/context` | **Reads** `user_name`, `safe_to_spend`, `bank_balance`, `cash_balance`, `monthly_spent`, `top_goal_name/remaining`, pending *udhaar* totals, `active_shield_count`, `regret_total/count`, and a 1-sentence `briefing_summary` (`on_start` hook). |
+| `evaluate_purchase` | `POST /api/v1/voice-tools/evaluate` | **Reads** deterministic affordability math + Regret Memory; returns `verdict` (`BUY`/`WAIT`/`AVOID`), `safe_to_spend_after`, `goal_delay_days`, and receipt-backed `spoken_advice`. |
+| `add_to_impulse_shield` | `POST /api/v1/voice-tools/shield` | **Writes** a real 48-hour `ImpulseShieldItem` (`cooling_off`) to SQLite and returns `shield_id`, `status: "locked"`, `unlock_at`, and `spoken_confirmation`. |
+| `log_expense` | `POST /api/v1/voice-tools/expense` | **Writes** a real `Transaction` (`bank` UPI or `cash`), recalculates `safe_to_spend` immediately, and returns `transaction_id`, `new_safe_to_spend`, and `spoken_confirmation`. |
+| `log_friend_split` | `POST /api/v1/voice-tools/split` | **Writes** a real `SplitEntry` (`owed_to_me` / `i_owe`) to the user's *udhaar* ledger and returns `split_id` and `spoken_confirmation`. |
+
+#### Active-Caller Handoff
+When a user signs in, finishes onboarding, loads their authenticated dashboard, or clicks the **Call Kharcha** widget, the frontend calls `POST /api/v1/voice-tools/active-caller` with their JWT, registering `current_user.id` in an in-memory active-caller store with a **15-minute TTL** (while `<sarvam-widget>` also passes `user-id={currentUser.id}`). Any Samvaad tool call arriving with omitted, `"auto"`, or `"kharcha_demo_user"` `user_id` automatically resolves to that logged-in user's ledger. Clicking **Log out** (`POST /api/v1/auth/logout`) or **Reset demo** clears the active caller immediately so Demo Mode and Samvaad's Test Agent fall back cleanly to `kharcha_demo_user` (Aarav).
+
+### 2. Indus Cowork (`cowork/kharcha-weekly-spend-watch`)
+- **Skill:** [`cowork/kharcha-weekly-spend-watch/SKILL.md`](cowork/kharcha-weekly-spend-watch/SKILL.md) enforces zero LLM arithmetic and formats Kharcha's deterministic `digest_payload` into a structured Sunday-evening spend watch digest ready for Cowork & Gmail delivery.
+- **Custom API:** [`backend/routers/cowork.py`](backend/routers/cowork.py) exposes `GET /api/v1/cowork/weekly-digest` with optional constant-time `X-Cowork-Key` header auth (`COWORK_API_KEY`).
+
+### 3. Complete 11/11 Sarvam Stack Summary
+Centralized in [`backend/services/sarvam_service.py`](backend/services/sarvam_service.py) (`sarvamai>=0.1.52`) with strict timeouts, `_humanize_for_tts` sanitization, and deterministic fallbacks:
+1. **Sarvam 105B** (`sarvam-105b-conversations`) — merchant cleanup, Hinglish NLU, grounded purchase explanations, personality 1-liners, SQL assistant, 30s weekly briefing.
+2. **Sarvam Prism** (`sarvam-prism`) — calibrated `BUY / WAIT / AVOID` probabilities & transaction classification.
+3. **Document AI (Sarvam Vision)** — in-memory OCR for UPI receipts, product pages, and PDF bank statements.
+4. **Saaras v4** (`saaras:v4`, `codemix`) — Hinglish + Indian English voice check-in, splits, and assistant STT.
+5. **Bulbul v4 Flash** (`bulbul:v4-flash`) — low-latency TTS across English + 10 Indian languages.
+6. **Mayura** (`mayura:v1`, `modern-colloquial`) — colloquial translation across `hi-IN`, `ta-IN`, `te-IN`, `kn-IN`, `ml-IN`, `mr-IN`, `bn-IN`, `gu-IN`, `pa-IN`, `od-IN`.
+7. **Sarvam Dictate** — keyterm-aware *"Convince Me First"* override STT seeded from SQLite goals & merchants.
+8. **Token Factory** (`glm5.3-flash`) — leak- & regret-aware Strict CA / Desi Mom / Brutally Honest spending roasts.
+9. **Content Studio (Voice Cloning)** — *"Future-Self / Mom Mode"* instant voice cloning for Impulse Shield warnings.
+10. **Sarvam Voice Agents** — live **Call Kharcha** widget + 5 DB tools + Active-Caller Handoff.
+11. **Indus Cowork** — `kharcha-weekly-spend-watch` skill + `GET /api/v1/cowork/weekly-digest`.
+
+---
+
+## Architecture & Tech Stack
+
+- **Backend:** Python 3.11, FastAPI, SQLAlchemy 2.0, SQLite (idempotent `PRAGMA table_info` migrations for Railway persistent volumes), HS256 JWT auth (`PyJWT` + stdlib `pbkdf2_sha256`), `httpx`, `sarvamai`.
+- **Frontend:** React 18, TypeScript 5.8, Vite 6, Tailwind CSS, Lucide icons, Web Audio API 16kHz PCM WAV recorder.
+- **Deployment:** 2-stage [`Dockerfile`](Dockerfile) (`node:20-slim` → `python:3.11-slim`) serving both `frontend/dist` and `/api/*` from a single HTTPS origin on **Railway** with a `/data` volume (`DATABASE_PATH=/data/kharcha.db`).
+
+```text
++-------------------------------------------------------------------+
+|  Browser SPA (React + TypeScript + Vite)                          |
+|  - Local PII Masker (PAN / IFSC / UTR)                            |
+|  - JWT Auth + 3-Step Onboarding + Demo Mode                       |
+|  - <sarvam-widget> ("Call Kharcha" -> same-origin /api/sarvam/)   |
++-------------------------------+-----------------------------------+
+                                | HTTPS (/api/v1/*, /api/sarvam/*)
+                                v
++-------------------------------------------------------------------+
+|  Single-Origin FastAPI Container on Railway (backend/main.py)     |
+|  - Serves frontend/dist SPA + GET /health                         |
+|  - JWT Auth (backend/deps.py, backend/routers/auth.py)            |
+|  - Deterministic Finance Engine (finance_engine.py)               |
+|  - Active-Caller Handoff + 5 Voice Tools (voice_tools.py)         |
+|  - Level 1 Voice Agents Proxy (/api/sarvam/* -> X-API-Key)        |
+|  - Indus Cowork Custom API (/api/v1/cowork/weekly-digest)         |
++---------------+-----------------------------------+---------------+
+                |                                   |
+                v                                   v
++-------------------------------+   +-------------------------------+
+|  SQLite Volume (/data/*.db)   |   |  Sarvam AI & Samvaad Platform |
+|  - Multi-tenant user_id rows  |   |  - 9 SDK Models (105B, Prism, |
+|  - Auto-seeds kharcha_demo    |   |    Doc AI, Saaras, Bulbul,    |
+|  - Idempotent startup migrate |   |    Mayura, Dictate, Token     |
++-------------------------------+   |    Factory, Voice Cloning)    |
+                                    |  - Samvaad Voice Agent ---->  |
+                                    |    calls /api/v1/voice-tools/*|
+                                    |  - Indus Cowork ------------> |
+                                    |    calls /api/v1/cowork/*     |
+                                    +-------------------------------+
 ```
 
 ---
 
-## Engineering, Privacy & Polish Highlights
-
-- **Zero-Hallucination Finance Engine ([`backend/services/finance_engine.py`](backend/services/finance_engine.py)):**
-  - Canonical formula: `safe_to_spend = max(0, (bank_balance + cash_balance) - reserved_commitments - emergency_reserve - pending_goal_contributions)`
-  - Net splits formula: `true_safe_to_spend_after_splits = max(0, safe_to_spend + total_owed_to_you - total_you_owe)`
-  - All intermediate arithmetic stays unrounded in Python floats and rounds to 2 decimals only at JSON serialization. ATM withdrawals (`bank → cash`), cash deposits (`cash → bank`), and flagged duplicates are excluded from spend/income totals. LLMs **never** calculate rupee amounts.
-- **Browser-Side & Server-Side PII Redaction ([`backend/services/pii_guard.py`](backend/services/pii_guard.py)):**
-  - `POST /api/v1/ingest/statement` strictly rejects raw file uploads (`400 RAW_STATEMENT_REJECTED`) and unmasked PAN, IFSC, 10+ digit account/UTR numbers, or raw emails (`422 PII_DETECTED`).
-  - All OCR outputs (`raw_ocr_text_redacted`) and STT voice transcripts are scrubbed via `pii_guard.scrub_pii` in-memory; uploaded media is never written to disk.
-- **Same-Origin Voice Agent Security ([`frontend/src/components/SarvamVoiceWidget.tsx`](frontend/src/components/SarvamVoiceWidget.tsx), [`backend/routers/voice_agent.py`](backend/routers/voice_agent.py)):**
-  - `@sarvam/voice-agents-embed@1.0.0` has an upstream quirk where it falls back to fetching `https://apps.sarvam.ai/api/app-runtime/*` directly. `SarvamVoiceWidget.tsx` intercepts only those runtime URLs, rewrites them to same-origin `/api/sarvam/`, and strips any placeholder key header so `SARVAM_VOICE_AGENTS_API_KEY` stays strictly server-side on HTTPS.
-- **Production TTS Polish ([`backend/services/sarvam_service.py`](backend/services/sarvam_service.py)):**
-  - `_humanize_for_tts` automatically converts raw `snake_case` tokens (e.g., `safe_to_spend`, `total_available`, `net_split_balance`) into plain space-separated words and strips markdown backticks before Bulbul v4 Flash or cloned-voice synthesis so TTS never reads *"underscore"* aloud.
-- **Zero-Cold-Start / Persistent Demo State ([`Dockerfile`](Dockerfile), [`backend/database.py`](backend/database.py), [`backend/main.py`](backend/main.py)):**
-  - Multi-stage Docker build compiles `frontend/dist` and serves both the SPA and API from a single FastAPI origin on Railway.
-  - Mounting a Railway volume at `/data` with `DATABASE_PATH=/data/kharcha.db` persists SQLite across deploys; on first boot (0 transactions), FastAPI auto-seeds Aarav's full student ledger immediately.
-
----
-
-## Key API Endpoints
-
-All `/api/v1/*` endpoints accept optional header `X-Demo-Session: <id>` (defaults to `"default_demo"`) and return `{ "error": "CODE", "message": "..." }` on errors.
-
-| Domain | Endpoints |
-| :--- | :--- |
-| **Health & Platform** | `GET /health`, `GET /api/v1/health`, `GET /docs`, `ANY /api/sarvam/{path:path}` |
-| **Indus Cowork** | `GET /api/v1/cowork/weekly-digest` *(optional `X-Cowork-Key` auth)* |
-| **Demo, Profile & Languages** | `POST /api/v1/demo/reset`, `GET/PATCH /api/v1/profile`, `GET /api/v1/languages`, `PATCH /api/v1/profile/language` |
-| **Dashboard & Ledger** | `GET /api/v1/dashboard`, `GET/POST /api/v1/transactions`, `PATCH/DELETE /api/v1/transactions/{id}`, `PATCH /api/v1/transactions/{id}/date` |
-| **Ingestion (Redacted & OCR)** | `GET /api/v1/ingest/sample-statement`, `POST /api/v1/ingest/statement`, `POST /api/v1/ingest/receipt` |
-| **Cash & Udhaar Splits** | `POST /api/v1/cash/checkin/parse`, `POST /api/v1/cash/checkin/confirm`, `POST /api/v1/splits/parse`, `POST /api/v1/splits/confirm`, `GET /api/v1/splits`, `PATCH /api/v1/splits/{split_id}/settle` |
-| **Impulse Engine & 48h Shield** | `POST /api/v1/purchase/assess`, `POST /api/v1/purchase/{assessment_id}/override`, `GET/POST /api/v1/shield`, `PATCH /api/v1/shield/{shield_id}`, `POST /api/v1/impulse/{item_id}/resist` |
-| **Goals, Leaks & What-If** | `GET/POST /api/v1/goals`, `PATCH/DELETE /api/v1/goals/{goal_id}`, `POST /api/v1/simulate`, `GET /api/v1/insights/leaks` |
-| **Assistant, Roast & Voice** | `POST /api/v1/assistant/query`, `POST /api/v1/assistant/voice`, `POST /api/v1/assistant/roast`, `POST/DELETE /api/v1/voice/clone`, `GET /api/v1/briefing/weekly` |
-
----
-
-## Local Development, Docker & Railway Deployment
+## Local Setup, Environment Variables & Verification
 
 ### 1. Run Locally (Backend + Frontend)
 ```bash
 # Backend (port 8000)
 python3 -m venv .venv
 .venv/bin/pip install -r backend/requirements.txt
-cp .env.example .env   # add SARVAM_API_KEY & SARVAM_VOICE_AGENTS_API_KEY
+cp .env.example .env   # set SARVAM_API_KEY & SARVAM_VOICE_AGENTS_API_KEY
 .venv/bin/uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
 
-# Frontend (port 3000, proxies /api/sarvam -> 127.0.0.1:8000)
+# Frontend (port 3000; proxies /api/sarvam -> http://127.0.0.1:8000)
 cd frontend
 npm install
 npm run dev
@@ -146,33 +151,27 @@ docker run --rm -p 8000:8000 \
 # Open http://localhost:8000
 ```
 
-### 3. Deploy on Railway
-1. Connect this GitHub repository to a new Railway service (Railway auto-detects [`Dockerfile`](Dockerfile)).
-2. Attach a persistent Volume mounted at `/data`.
-3. Configure the environment variables below (set `DATABASE_PATH=/data/kharcha.db`).
-4. Set Healthcheck Path to `/health` — Railway serves the React SPA, `/api/v1/*`, and `/api/sarvam/*` from one HTTPS origin.
-
-### Environment Variables
+### 3. Environment Variables (`backend/config.py`)
 | Variable | Required | Default | Purpose |
 | :--- | :---: | :--- | :--- |
-| `SARVAM_API_KEY` | **Yes** | `""` | Powers 9 core Sarvam AI products via `sarvamai` SDK (`backend/services/sarvam_service.py`) |
-| `SARVAM_VOICE_AGENTS_API_KEY` | **Yes** *(for Call Kharcha)* | `""` | Server-side `X-API-Key` for `/api/sarvam/{path:path}` (`backend/routers/voice_agent.py`) |
-| `DATABASE_PATH` | Optional *(recommended on Railway)* | `""` | SQLite file path (e.g., `/data/kharcha.db`); parent dir auto-created on boot |
+| `SARVAM_API_KEY` | **Yes** | `""` | Core Sarvam SDK key (`backend/services/sarvam_service.py`) |
+| `SARVAM_VOICE_AGENTS_API_KEY` | **Yes** *(for Call Kharcha)* | `""` | Server-side `X-API-Key` injected by `/api/sarvam/{path:path}` |
+| `JWT_SECRET_KEY` | Recommended in prod | Dev fallback string | Signing key for HS256 7-day user JWTs (`backend/deps.py`) |
+| `VOICE_AGENT_TOOLS_KEY` | Recommended in prod | `""` *(open locally)* | Shared secret verified via `X-Voice-Agent-Key` on `/api/v1/voice-tools/*` |
+| `COWORK_API_KEY` | Optional | `""` *(open locally)* | Shared secret verified via `X-Cowork-Key` on `/api/v1/cowork/weekly-digest` |
+| `DATABASE_PATH` | Recommended on Railway | `""` | SQLite path on persistent volume (e.g. `/data/kharcha.db`) |
 | `DATABASE_URL` | Optional | `sqlite:///./kharcha.db` | Fallback SQLAlchemy DB URL when `DATABASE_PATH` is unset |
-| `COWORK_API_KEY` | Optional | `""` | When set, requires matching `X-Cowork-Key` header on `GET /api/v1/cowork/weekly-digest` |
-| `CORS_ORIGINS` | Optional | Localhost ports (`3000`, `4173`, `5173`) | Comma-separated allowed CORS origins for split-origin dev |
-| `PORT` | Optional | `8000` | Injected automatically by Railway for `uvicorn` |
+| `CORS_ORIGINS` | Optional | Localhost dev ports | Comma-separated allowed origins for split-origin dev |
+| `PORT` | Optional | `8000` | Runtime port injected by Railway |
 
----
-
-## Automated Testing & Verification
-
+### 4. Automated Test & Build Verification
 ```bash
-# Backend deterministic test suite (finance engine, PII guard, all 11 Sarvam integrations, Cowork auth, TTS polish)
+# Backend test suite (configured via pyproject.toml -> testpaths = ["backend/tests"])
 .venv/bin/pytest -q
-# Result: 48 passed
+# 59 passed (finance engine, PII guard, all 11 Sarvam integrations, JWT multi-user isolation,
+#            5 voice tools, Active-Caller Handoff, regret memory, personality, anomalies, 30/60/90 forecast)
 
 # Frontend TypeScript check + production Vite bundle
 cd frontend && npm run build
-# Result: tsc -b && vite build succeeded (0 errors)
+# tsc -b && vite build -> 0 errors
 ```
