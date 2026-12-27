@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowRight, Check, FileUp, Plus, ShieldCheck, Sparkles, Trash2, UserPlus } from 'lucide-react'
 import { apiForm, apiJson, asRecord, getField, type JsonRecord } from '../api/client'
 import { useSession, type AuthUser } from '../context/SessionContext'
@@ -47,8 +47,13 @@ export function AuthOnboardingModal({
   const [uploadFile, setUploadFile] = useState<File | null>(null)
   const [uploadResult, setUploadResult] = useState<string>('')
 
+  const wasOpenRef = useRef(false)
+
   useEffect(() => {
-    if (!open) return
+    const justOpened = open && !wasOpenRef.current
+    wasOpenRef.current = open
+    if (!justOpened) return
+
     setError('')
     setUploadFile(null)
     setUploadResult('')
