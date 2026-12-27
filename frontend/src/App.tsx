@@ -75,7 +75,13 @@ function Layout() {
   const resetDemo = async () => {
     if (!window.confirm('Reset this demo profile? This will clear its demo activity.')) return
     setResetBusy(true)
-    try { await apiJson('/demo/reset', {}); clearSessionStorage(); notify({ title: 'Demo reset', message: 'Refreshing Aarav’s dashboard…', tone: 'success' }); window.setTimeout(() => window.location.reload(), 450) }
+    try {
+      await apiJson('/demo/reset', {})
+      await apiJson('/voice-tools/active-caller', {}).catch(() => {})
+      clearSessionStorage()
+      notify({ title: 'Demo reset', message: 'Refreshing Aarav’s dashboard…', tone: 'success' })
+      window.setTimeout(() => window.location.reload(), 450)
+    }
     catch (error) { notify({ title: 'Could not reset the demo', message: error instanceof Error ? error.message : 'Try again.', tone: 'error' }); setResetBusy(false) }
   }
 

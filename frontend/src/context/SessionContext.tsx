@@ -167,6 +167,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     } catch { /* ignore */ }
   }, [sessionId])
 
+  const syncActiveCaller = useCallback(() => {
+    void apiJson('/voice-tools/active-caller', {}).catch(() => { /* best-effort handoff */ })
+  }, [])
+
   const refreshAuthUser = useCallback(async () => {
     const token = getAuthToken()
     if (!token) {
@@ -182,6 +186,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         if (data.user.profile?.preferred_language) {
           setLanguageState(data.user.profile.preferred_language)
         }
+        syncActiveCaller()
       } else {
         setAuthToken(null)
         setCurrentUser(null)
@@ -192,7 +197,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     } finally {
       setAuthLoading(false)
     }
-  }, [])
+  }, [syncActiveCaller])
 
   const setAuthenticatedSession = useCallback((token: string, user: AuthUser) => {
     setAuthToken(token)
@@ -201,14 +206,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setLanguageState(user.profile.preferred_language)
     }
     setLedgerVersion((v) => v + 1)
-  }, [])
+    syncActiveCaller()
+  }, [syncActiveCaller])
 
   const logoutToDemo = useCallback(() => {
     setAuthToken(null)
     setCurrentUser(null)
     setLedgerVersion((v) => v + 1)
+    syncActiveCaller()
     notify({ title: 'Switched to Demo Mode', message: 'Viewing Aarav’s demo pocket ledger.', tone: 'info' })
-  }, [notify])
+  }, [notify, syncActiveCaller])
 
   useEffect(() => {
     void refreshAuthUser()

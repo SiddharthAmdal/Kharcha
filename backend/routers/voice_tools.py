@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hmac
 import os
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
@@ -12,8 +13,8 @@ from sqlalchemy.orm import Session
 
 from backend.config import get_settings
 from backend.database import DEMO_USER_ID, get_db
-from backend.deps import APIError
-from backend.models import ImpulseShieldItem, SavingsGoal, SplitEntry, UserProfile
+from backend.deps import APIError, get_current_user_id
+from backend.models import ImpulseShieldItem, SavingsGoal, SplitEntry, User, UserProfile
 from backend.schemas.common import AccountType, Category, TransactionSource, TransactionType, VerificationStatus
 from backend.seed import ensure_session_seeded
 from backend.services.finance_engine import (
@@ -26,6 +27,40 @@ from backend.services.finance_engine import (
 )
 
 router = APIRouter(prefix="/voice-tools", tags=["Voice Agent Tools"])
+
+ACTIVE_CALLER_TTL = timedelta(minutes=15)
+_ACTIVE_CALLER_LOCK = threading.Lock()
+_ACTIVE_CALLER: dict[str, Optional[object]] = {"user_id": None, "expires_at": None}
+
+
+def set_active_caller(user_id: Optional[str]) -> str:
+    cleaned = (user_id or "").strip()
+    with _ACTIVE_CALLER_LOCK:
+        if not cleaned or cleaned == DEMO_USER_ID:
+            _ACTIVE_CALLER["user_id"] = None
+            _ACTIVE_CALLER["expires_at"] = None
+            return DEMO_USER_ID
+        _ACTIVE_CALLER["user_id"] = cleaned
+        _ACTIVE_CALLER["expires_at"] = datetime.now(timezone.utc) + ACTIVE_CALLER_TTL
+        return cleaned
+
+
+def clear_active_caller() -> None:
+    with _ACTIVE_CALLER_LOCK:
+        _ACTIVE_CALLER["user_id"] = None
+        _ACTIVE_CALLER["expires_at"] = None
+
+
+def get_active_caller_user_id() -> Optional[str]:
+    now = datetime.now(timezone.utc)
+    with _ACTIVE_CALLER_LOCK:
+        uid = _ACTIVE_CALLER.get("user_id")
+        exp = _ACTIVE_CALLER.get("expires_at")
+        if isinstance(uid, str) and isinstance(exp, datetime) and exp > now:
+            return uid
+        _ACTIVE_CALLER["user_id"] = None
+        _ACTIVE_CALLER["expires_at"] = None
+        return None
 
 
 def _verify_voice_tools_key(
@@ -41,7 +76,15 @@ def _verify_voice_tools_key(
 
 
 def _resolve_user_id(db: Session, requested_user_id: Optional[str]) -> str:
-    uid = (requested_user_id or "").strip() or DEMO_USER_ID
+    cleaned = (requested_user_id or "").strip()
+    if not cleaned or cleaned.lower() == "auto" or cleaned == DEMO_USER_ID:
+        active_uid = get_active_caller_user_id()
+        if active_uid and db.query(User.id).filter(User.id == active_uid).first() is not None:
+            uid = active_uid
+        else:
+            uid = DEMO_USER_ID
+    else:
+        uid = cleaned
     ensure_session_seeded(db, uid)
     return uid
 
@@ -158,6 +201,29 @@ class VoiceSplitRequest(BaseModel):
 class VoiceSplitResponse(BaseModel):
     split_id: str
     spoken_confirmation: str
+
+
+class ActiveCallerResponse(BaseModel):
+    status: Literal["ok"] = "ok"
+    user_id: str
+
+
+@router.post("/active-caller", response_model=ActiveCallerResponse)
+def register_active_caller(
+    current_user_id: str = Depends(get_current_user_id),
+) -> ActiveCallerResponse:
+    """
+    Register the currently authenticated user as the active Call Kharcha caller for 15 minutes.
+    Calling this without a JWT (Demo Mode / logout) clears the active caller back to `kharcha_demo_user`.
+    """
+    resolved = set_active_caller(current_user_id)
+    return ActiveCallerResponse(status="ok", user_id=resolved)
+
+
+@router.delete("/active-caller", response_model=ActiveCallerResponse)
+def clear_active_caller_endpoint() -> ActiveCallerResponse:
+    clear_active_caller()
+    return ActiveCallerResponse(status="ok", user_id=DEMO_USER_ID)
 
 
 @router.get("/context", response_model=VoiceContextResponse)
