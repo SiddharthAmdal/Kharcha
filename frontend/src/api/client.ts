@@ -3,25 +3,32 @@ export type JsonRecord = Record<string, unknown>
 const DEFAULT_API_BASE = import.meta.env.DEV ? 'http://127.0.0.1:8000/api/v1' : '/api/v1'
 const rawBase = (import.meta.env.VITE_API_BASE_URL || DEFAULT_API_BASE).replace(/\/$/, '')
 export const API_BASE_URL = rawBase.endsWith('/api/v1') ? rawBase : `${rawBase}/api/v1`
-const SESSION_KEY = 'kharcha.demoSessionId'
+export const DEMO_USER_ID = 'kharcha_demo_user'
+const AUTH_TOKEN_KEY = 'kharcha.authToken'
 
-function createSessionId() {
-  const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto
-    ? crypto.randomUUID().replaceAll('-', '').slice(0, 20)
-    : Math.random().toString(36).slice(2, 14)
-  return `kharcha_demo_${random}`
+export function getAuthToken(): string | null {
+  try {
+    const token = localStorage.getItem(AUTH_TOKEN_KEY)
+    return token && token.trim() ? token.trim() : null
+  } catch {
+    return null
+  }
+}
+
+export function setAuthToken(token: string | null) {
+  try {
+    if (token && token.trim()) {
+      localStorage.setItem(AUTH_TOKEN_KEY, token.trim())
+    } else {
+      localStorage.removeItem(AUTH_TOKEN_KEY)
+    }
+  } catch {
+    /* ignore storage errors */
+  }
 }
 
 export function getDemoSessionId() {
-  try {
-    const saved = localStorage.getItem(SESSION_KEY)
-    if (saved) return saved
-    const id = createSessionId()
-    localStorage.setItem(SESSION_KEY, id)
-    return id
-  } catch {
-    return createSessionId()
-  }
+  return DEMO_USER_ID
 }
 
 export class ApiError extends Error {
@@ -48,7 +55,12 @@ type RequestOptions = {
 export async function api<T = JsonRecord>(path: string, options: RequestOptions = {}): Promise<T> {
   const isForm = typeof FormData !== 'undefined' && options.body instanceof FormData
   const headers = new Headers(options.headers)
-  headers.set('X-Demo-Session', getDemoSessionId())
+  const token = getAuthToken()
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`)
+  } else {
+    headers.set('X-Demo-Session', getDemoSessionId())
+  }
   if (options.body !== undefined && !isForm && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }

@@ -6,4 +6,5 @@ pydantic-settings>=2.6.0
 python-multipart>=0.0.12
 httpx>=0.28.0
 sarvamai>=0.1.52
+PyJWT>=2.9.0
 pytest>=8.3.0

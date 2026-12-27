@@ -18,6 +18,7 @@ class PurchaseAssessment(Base):
     session_id: Mapped[str] = mapped_column(
         String(128), ForeignKey("user_profiles.session_id", ondelete="CASCADE"), index=True, nullable=False
     )
+    user_id: Mapped[str] = mapped_column(String(128), index=True, default="kharcha_demo_user", nullable=False)
     input_source: Mapped[str] = mapped_column(String(32), default="manual", nullable=False)
     item_name: Mapped[str] = mapped_column(String(200), nullable=False)
     amount: Mapped[float] = mapped_column(Float, nullable=False)
@@ -42,6 +43,7 @@ class ImpulseShieldItem(Base):
     session_id: Mapped[str] = mapped_column(
         String(128), ForeignKey("user_profiles.session_id", ondelete="CASCADE"), index=True, nullable=False
     )
+    user_id: Mapped[str] = mapped_column(String(128), index=True, default="kharcha_demo_user", nullable=False)
     assessment_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     item_name: Mapped[str] = mapped_column(String(200), nullable=False)
     amount: Mapped[float] = mapped_column(Float, nullable=False)
@@ -62,6 +64,7 @@ class PurchaseOverride(Base):
     session_id: Mapped[str] = mapped_column(
         String(128), ForeignKey("user_profiles.session_id", ondelete="CASCADE"), index=True, nullable=False
     )
+    user_id: Mapped[str] = mapped_column(String(128), index=True, default="kharcha_demo_user", nullable=False)
     assessment_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("purchase_assessments.id", ondelete="CASCADE"), index=True, nullable=False
     )

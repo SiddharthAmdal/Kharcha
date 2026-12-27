@@ -18,6 +18,7 @@ class SplitEntry(Base):
     session_id: Mapped[str] = mapped_column(
         String(128), ForeignKey("user_profiles.session_id", ondelete="CASCADE"), index=True, nullable=False
     )
+    user_id: Mapped[str] = mapped_column(String(128), index=True, default="kharcha_demo_user", nullable=False)
     person_name: Mapped[str] = mapped_column(String(120), nullable=False)
     amount: Mapped[float] = mapped_column(Float, nullable=False)
     direction: Mapped[str] = mapped_column(String(32), nullable=False)  # owed_to_you | you_owe

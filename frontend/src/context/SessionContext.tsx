@@ -1,13 +1,46 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { api, apiJson, asRecord, getDemoSessionId, getField, getList, type JsonRecord } from '../api/client'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  api,
+  apiJson,
+  asRecord,
+  DEMO_USER_ID,
+  getAuthToken,
+  getField,
+  getList,
+  setAuthToken,
+  type JsonRecord,
+} from '../api/client'
 import type { LanguagesResponse } from '../api/types'
 
 export type Language = { code: string; name: string; nativeName?: string }
 export type ToastItem = { id: number; title: string; message?: string; tone: 'success' | 'error' | 'info' }
 export type ChatMessage = { role: 'user' | 'assistant'; text: string; audio?: string; badge?: string }
 
+export type AuthProfileSummary = {
+  monthly_budget: number
+  bank_balance: number
+  cash_balance: number
+  emergency_reserve: number
+  preferred_language: string
+  goals_count: number
+}
+
+export type AuthUser = {
+  id: string
+  email: string
+  name: string
+  custom_categories: string[]
+  created_at?: string
+  profile?: AuthProfileSummary | null
+}
+
 type SessionContextValue = {
   sessionId: string
+  currentUser: AuthUser | null
+  authLoading: boolean
+  setAuthenticatedSession: (token: string, user: AuthUser) => void
+  refreshAuthUser: () => Promise<void>
+  logoutToDemo: () => void
   language: string
   languages: Language[]
   setLanguage: (code: string) => Promise<void>
@@ -44,17 +77,17 @@ function initialLanguage() {
   catch { return 'en-IN' }
 }
 
-function chatStorageKey(sessionId: string) {
-  return `kharcha.chat.${sessionId}`
+function chatStorageKey(scopeId: string) {
+  return `kharcha.chat.${scopeId}`
 }
 
-function roastStorageKey(sessionId: string) {
-  return `kharcha.roast.${sessionId}`
+function roastStorageKey(scopeId: string) {
+  return `kharcha.roast.${scopeId}`
 }
 
-function loadStoredChat(sessionId: string): ChatMessage[] {
+function loadStoredChat(scopeId: string): ChatMessage[] {
   try {
-    const raw = localStorage.getItem(chatStorageKey(sessionId))
+    const raw = localStorage.getItem(chatStorageKey(scopeId))
     if (!raw) return []
     const parsed = JSON.parse(raw)
     return Array.isArray(parsed) ? parsed : []
@@ -63,9 +96,9 @@ function loadStoredChat(sessionId: string): ChatMessage[] {
   }
 }
 
-function loadStoredRoast(sessionId: string): unknown {
+function loadStoredRoast(scopeId: string): unknown {
   try {
-    const raw = localStorage.getItem(roastStorageKey(sessionId))
+    const raw = localStorage.getItem(roastStorageKey(scopeId))
     return raw ? JSON.parse(raw) : null
   } catch {
     return null
@@ -73,20 +106,34 @@ function loadStoredRoast(sessionId: string): unknown {
 }
 
 export function SessionProvider({ children }: { children: ReactNode }) {
-  const sessionId = useMemo(() => getDemoSessionId(), [])
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null)
+  const [authLoading, setAuthLoading] = useState<boolean>(() => Boolean(getAuthToken()))
+  const sessionId = currentUser?.id || DEMO_USER_ID
+
   const [language, setLanguageState] = useState(initialLanguage)
   const [languages, setLanguages] = useState(fallbackLanguages)
   const [apiOnline, setApiOnline] = useState(false)
   const [toasts, setToasts] = useState<ToastItem[]>([])
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>(() => loadStoredChat(sessionId))
-  const [latestRoast, setLatestRoastState] = useState<unknown>(() => loadStoredRoast(sessionId))
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>(() => loadStoredChat(DEMO_USER_ID))
+  const [latestRoast, setLatestRoastState] = useState<unknown>(() => loadStoredRoast(DEMO_USER_ID))
   const [ledgerVersion, setLedgerVersion] = useState(0)
+  const lastFocusSyncRef = useRef<number>(0)
 
   const notify = useCallback((toast: Omit<ToastItem, 'id'>) => {
     const id = Date.now() + Math.random()
     setToasts((current) => [...current, { ...toast, id }])
     window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), 4600)
   }, [])
+
+  const bumpLedgerVersion = useCallback(() => {
+    setLedgerVersion((v) => v + 1)
+  }, [])
+
+  // Reload chat & roast history cleanly whenever active user/demo scope switches
+  useEffect(() => {
+    setChatMessages(loadStoredChat(sessionId))
+    setLatestRoastState(loadStoredRoast(sessionId))
+  }, [sessionId])
 
   useEffect(() => {
     try {
@@ -120,8 +167,64 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     } catch { /* ignore */ }
   }, [sessionId])
 
-  const bumpLedgerVersion = useCallback(() => {
+  const refreshAuthUser = useCallback(async () => {
+    const token = getAuthToken()
+    if (!token) {
+      setCurrentUser(null)
+      setAuthLoading(false)
+      return
+    }
+    setAuthLoading(true)
+    try {
+      const data = await api<{ user: AuthUser }>('/auth/me')
+      if (data?.user?.id) {
+        setCurrentUser(data.user)
+        if (data.user.profile?.preferred_language) {
+          setLanguageState(data.user.profile.preferred_language)
+        }
+      } else {
+        setAuthToken(null)
+        setCurrentUser(null)
+      }
+    } catch {
+      setAuthToken(null)
+      setCurrentUser(null)
+    } finally {
+      setAuthLoading(false)
+    }
+  }, [])
+
+  const setAuthenticatedSession = useCallback((token: string, user: AuthUser) => {
+    setAuthToken(token)
+    setCurrentUser(user)
+    if (user.profile?.preferred_language) {
+      setLanguageState(user.profile.preferred_language)
+    }
     setLedgerVersion((v) => v + 1)
+  }, [])
+
+  const logoutToDemo = useCallback(() => {
+    setAuthToken(null)
+    setCurrentUser(null)
+    setLedgerVersion((v) => v + 1)
+    notify({ title: 'Switched to Demo Mode', message: 'Viewing Aarav’s demo pocket ledger.', tone: 'info' })
+  }, [notify])
+
+  useEffect(() => {
+    void refreshAuthUser()
+  }, [refreshAuthUser])
+
+  // Auto-sync dashboard/shield/ledger on window focus (e.g. right after a Call Kharcha session)
+  useEffect(() => {
+    const onFocus = () => {
+      const now = Date.now()
+      if (now - lastFocusSyncRef.current > 3000) {
+        lastFocusSyncRef.current = now
+        setLedgerVersion((v) => v + 1)
+      }
+    }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
   }, [])
 
   useEffect(() => {
@@ -160,6 +263,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const value = useMemo(
     () => ({
       sessionId,
+      currentUser,
+      authLoading,
+      setAuthenticatedSession,
+      refreshAuthUser,
+      logoutToDemo,
       language,
       languages,
       setLanguage,
@@ -174,7 +282,25 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       ledgerVersion,
       bumpLedgerVersion,
     }),
-    [sessionId, language, languages, setLanguage, notify, apiOnline, chatMessages, latestRoast, setLatestRoast, clearSessionStorage, ledgerVersion, bumpLedgerVersion],
+    [
+      sessionId,
+      currentUser,
+      authLoading,
+      setAuthenticatedSession,
+      refreshAuthUser,
+      logoutToDemo,
+      language,
+      languages,
+      setLanguage,
+      notify,
+      apiOnline,
+      chatMessages,
+      latestRoast,
+      setLatestRoast,
+      clearSessionStorage,
+      ledgerVersion,
+      bumpLedgerVersion,
+    ],
   )
 
   return <Context.Provider value={value}>

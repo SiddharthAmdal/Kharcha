@@ -1,0 +1,398 @@
+from __future__ import annotations
+
+import hmac
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Literal, Optional
+
+from fastapi import APIRouter, Depends, Header, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from backend.config import get_settings
+from backend.database import DEMO_USER_ID, get_db
+from backend.deps import APIError
+from backend.models import ImpulseShieldItem, SavingsGoal, SplitEntry, UserProfile
+from backend.schemas.common import AccountType, Category, TransactionSource, TransactionType, VerificationStatus
+from backend.seed import ensure_session_seeded
+from backend.services.finance_engine import (
+    compute_financial_snapshot,
+    compute_purchase_affordability,
+    compute_splits_summary,
+    format_iso_utc,
+    record_transaction,
+)
+
+router = APIRouter(prefix="/voice-tools", tags=["Voice Agent Tools"])
+
+
+def _verify_voice_tools_key(
+    x_voice_agent_key: Optional[str] = Header(default=None, alias="X-Voice-Agent-Key"),
+) -> None:
+    expected = (os.getenv("VOICE_AGENT_TOOLS_KEY") or get_settings().voice_agent_tools_key or "").strip()
+    if not expected:
+        # Open in local dev when VOICE_AGENT_TOOLS_KEY is not configured
+        return
+    provided = (x_voice_agent_key or "").strip()
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise APIError(401, "UNAUTHORIZED", "Invalid or missing X-Voice-Agent-Key header.")
+
+
+def _resolve_user_id(db: Session, requested_user_id: Optional[str]) -> str:
+    uid = (requested_user_id or "").strip() or DEMO_USER_ID
+    ensure_session_seeded(db, uid)
+    return uid
+
+
+def _normalize_category(raw: Optional[str]) -> Category:
+    val = (raw or "").strip().lower().replace(" ", "_").replace("-", "_")
+    aliases = {
+        "food": "food_dining",
+        "dining": "food_dining",
+        "snacks": "food_dining",
+        "chai": "food_dining",
+        "grocery": "groceries",
+        "auto": "transport",
+        "cab": "transport",
+        "travel": "transport",
+        "rent": "rent_utilities",
+        "bills": "rent_utilities",
+        "utilities": "rent_utilities",
+        "gadgets": "electronics",
+        "tech": "electronics",
+        "movies": "entertainment",
+        "subs": "subscriptions",
+        "subscription": "subscriptions",
+        "medical": "health",
+        "books": "education",
+    }
+    mapped = aliases.get(val, val)
+    try:
+        return Category(mapped)
+    except ValueError:
+        return Category.OTHER
+
+
+def _normalize_account(payment_mode: Optional[str]) -> AccountType:
+    mode = (payment_mode or "").strip().lower()
+    if mode in {"cash", "pocket", "wallet", "notes"}:
+        return AccountType.CASH
+    return AccountType.BANK
+
+
+def _fmt_rupees(amount: float) -> str:
+    return f"₹{round(amount):,}"
+
+
+class VoiceContextResponse(BaseModel):
+    user_id: str
+    user_name: str
+    safe_to_spend: float
+    bank_balance: float
+    cash_balance: float
+    monthly_spent: float
+    top_goal_name: Optional[str] = None
+    top_goal_remaining: float = 0.0
+    pending_udhaar_owed_to_me: float = 0.0
+    pending_udhaar_i_owe: float = 0.0
+    active_shield_count: int = 0
+    briefing_summary: str
+
+
+class VoiceEvaluateRequest(BaseModel):
+    user_id: Optional[str] = None
+    item_name: str = Field(..., min_length=1, max_length=200)
+    amount: float = Field(..., gt=0)
+    category: Optional[str] = None
+
+
+class VoiceEvaluateResponse(BaseModel):
+    verdict: Literal["BUY", "WAIT", "AVOID"]
+    safe_to_spend_after: float
+    goal_delay_days: int
+    spoken_advice: str
+
+
+class VoiceShieldRequest(BaseModel):
+    user_id: Optional[str] = None
+    item_name: str = Field(..., min_length=1, max_length=200)
+    amount: float = Field(..., gt=0)
+    category: Optional[str] = None
+    note: Optional[str] = None
+
+
+class VoiceShieldResponse(BaseModel):
+    shield_id: str
+    status: Literal["locked"] = "locked"
+    unlock_at: str
+    spoken_confirmation: str
+
+
+class VoiceExpenseRequest(BaseModel):
+    user_id: Optional[str] = None
+    amount: float = Field(..., gt=0)
+    merchant: str = Field(..., min_length=1, max_length=160)
+    category: Optional[str] = None
+    payment_mode: Optional[str] = "upi"
+    note: Optional[str] = None
+
+
+class VoiceExpenseResponse(BaseModel):
+    transaction_id: str
+    new_safe_to_spend: float
+    spoken_confirmation: str
+
+
+class VoiceSplitRequest(BaseModel):
+    user_id: Optional[str] = None
+    friend_name: str = Field(..., min_length=1, max_length=120)
+    amount: float = Field(..., gt=0)
+    direction: Optional[str] = "owed_to_me"
+    note: Optional[str] = None
+
+
+class VoiceSplitResponse(BaseModel):
+    split_id: str
+    spoken_confirmation: str
+
+
+@router.get("/context", response_model=VoiceContextResponse)
+def voice_get_context(
+    user_id: Optional[str] = Query(default=None),
+    _auth: None = Depends(_verify_voice_tools_key),
+    db: Session = Depends(get_db),
+) -> VoiceContextResponse:
+    uid = _resolve_user_id(db, user_id)
+    profile = db.query(UserProfile).filter(UserProfile.session_id == uid).first()
+    snap = compute_financial_snapshot(db, uid)
+    splits = compute_splits_summary(db, uid)
+
+    active_goals = (
+        db.query(SavingsGoal)
+        .filter(SavingsGoal.session_id == uid, SavingsGoal.is_active.is_(True))
+        .order_by(SavingsGoal.created_at.asc())
+        .all()
+    )
+    top_goal = active_goals[0] if active_goals else None
+    top_goal_name = top_goal.title if top_goal else None
+    top_goal_remaining = (
+        round(max(0.0, float(top_goal.target_amount) - float(top_goal.current_amount)), 2)
+        if top_goal
+        else 0.0
+    )
+
+    active_shield_count = (
+        db.query(ImpulseShieldItem)
+        .filter(
+            ImpulseShieldItem.session_id == uid,
+            ImpulseShieldItem.status.in_(["cooling_off", "still_considering"]),
+        )
+        .count()
+    )
+
+    user_name = profile.name if profile else "Friend"
+    first_name = user_name.split()[0] if user_name else "Friend"
+    goal_bit = (
+        f" and {_fmt_rupees(top_goal_remaining)} left for your {top_goal_name} goal"
+        if top_goal_name
+        else ""
+    )
+    briefing_summary = (
+        f"Hi {first_name}, your safe to spend right now is {_fmt_rupees(snap.safe_to_spend)} "
+        f"with {_fmt_rupees(snap.bank_balance)} in bank and {_fmt_rupees(snap.cash_balance)} in cash{goal_bit}."
+    )
+
+    return VoiceContextResponse(
+        user_id=uid,
+        user_name=user_name,
+        safe_to_spend=snap.safe_to_spend,
+        bank_balance=snap.bank_balance,
+        cash_balance=snap.cash_balance,
+        monthly_spent=snap.total_spent_this_cycle,
+        top_goal_name=top_goal_name,
+        top_goal_remaining=top_goal_remaining,
+        pending_udhaar_owed_to_me=splits["total_owed_to_you"],
+        pending_udhaar_i_owe=splits["total_you_owe"],
+        active_shield_count=active_shield_count,
+        briefing_summary=briefing_summary,
+    )
+
+
+@router.post("/evaluate", response_model=VoiceEvaluateResponse)
+def voice_evaluate_purchase(
+    payload: VoiceEvaluateRequest,
+    _auth: None = Depends(_verify_voice_tools_key),
+    db: Session = Depends(get_db),
+) -> VoiceEvaluateResponse:
+    uid = _resolve_user_id(db, payload.user_id)
+    math = compute_purchase_affordability(db, uid, amount=float(payload.amount))
+
+    touches_reserve = bool(math["touches_emergency_reserve"])
+    shortfall = float(math["shortfall_beyond_safe"])
+    safe_before = float(math["safe_to_spend_before"])
+    safe_after = float(math["safe_to_spend_after"])
+    pct_of_safe = float(math["pct_of_safe_to_spend"])
+    delays_goal_by = float(math["delays_goal_pledge_by"])
+
+    if touches_reserve or (shortfall > 0 and payload.amount > max(1.0, safe_before * 1.25)):
+        verdict: Literal["BUY", "WAIT", "AVOID"] = "AVOID"
+    elif shortfall > 0 or pct_of_safe > 50.0:
+        verdict = "WAIT"
+    else:
+        verdict = "BUY"
+
+    primary_goal = (
+        db.query(SavingsGoal)
+        .filter(SavingsGoal.session_id == uid, SavingsGoal.is_active.is_(True))
+        .order_by(SavingsGoal.created_at.asc())
+        .first()
+    )
+    goal_delay_days = 0
+    if primary_goal and float(primary_goal.monthly_pledge) > 0 and delays_goal_by > 0:
+        goal_delay_days = int(round((delays_goal_by / float(primary_goal.monthly_pledge)) * 30.0))
+
+    if verdict == "BUY":
+        spoken_advice = (
+            f"You can comfortably afford {payload.item_name} for {_fmt_rupees(payload.amount)}. "
+            f"Your safe to spend will still be {_fmt_rupees(safe_after)}."
+        )
+    elif verdict == "WAIT":
+        delay_note = (
+            f" and could delay your {primary_goal.title} goal by about {goal_delay_days} days"
+            if primary_goal and goal_delay_days > 0
+            else ""
+        )
+        spoken_advice = (
+            f"I recommend waiting on {payload.item_name} for {_fmt_rupees(payload.amount)}. "
+            f"It leaves your safe to spend at {_fmt_rupees(safe_after)}{delay_note}. "
+            f"Want me to lock it in your 48 hour Impulse Shield?"
+        )
+    else:
+        spoken_advice = (
+            f"Better avoid buying {payload.item_name} for {_fmt_rupees(payload.amount)} right now. "
+            f"It goes {_fmt_rupees(shortfall)} beyond your safe to spend and puts your reserve at risk. "
+            f"Let's park it in your 48 hour Impulse Shield instead."
+        )
+
+    return VoiceEvaluateResponse(
+        verdict=verdict,
+        safe_to_spend_after=safe_after,
+        goal_delay_days=goal_delay_days,
+        spoken_advice=spoken_advice,
+    )
+
+
+@router.post("/shield", response_model=VoiceShieldResponse, status_code=status.HTTP_201_CREATED)
+def voice_add_to_shield(
+    payload: VoiceShieldRequest,
+    _auth: None = Depends(_verify_voice_tools_key),
+    db: Session = Depends(get_db),
+) -> VoiceShieldResponse:
+    uid = _resolve_user_id(db, payload.user_id)
+    now = datetime.now(timezone.utc)
+    unlock_dt = now + timedelta(hours=48)
+    shield_id = f"shd_{uuid.uuid4().hex[:10]}"
+
+    item = ImpulseShieldItem(
+        id=shield_id,
+        session_id=uid,
+        user_id=uid,
+        assessment_id=None,
+        item_name=payload.item_name.strip(),
+        amount=float(payload.amount),
+        category=_normalize_category(payload.category).value,
+        status="cooling_off",
+        initial_recommendation="WAIT",
+        created_at=now,
+        cooling_off_until=unlock_dt,
+        notes=payload.note.strip() if payload.note else "Added during Call Kharcha voice check",
+    )
+    db.add(item)
+    db.commit()
+
+    unlock_iso = format_iso_utc(unlock_dt)
+    return VoiceShieldResponse(
+        shield_id=shield_id,
+        status="locked",
+        unlock_at=unlock_iso,
+        spoken_confirmation=(
+            f"Done! I locked {item.item_name} for {_fmt_rupees(item.amount)} in your 48 hour Impulse Shield. "
+            f"Check back in two days to see if you still want it."
+        ),
+    )
+
+
+@router.post("/expense", response_model=VoiceExpenseResponse, status_code=status.HTTP_201_CREATED)
+def voice_log_expense(
+    payload: VoiceExpenseRequest,
+    _auth: None = Depends(_verify_voice_tools_key),
+    db: Session = Depends(get_db),
+) -> VoiceExpenseResponse:
+    uid = _resolve_user_id(db, payload.user_id)
+    account = _normalize_account(payload.payment_mode)
+    category = _normalize_category(payload.category)
+    today = datetime.now(timezone.utc).date()
+
+    txn = record_transaction(
+        db,
+        session_id=uid,
+        txn_date=today,
+        account=account,
+        txn_type=TransactionType.EXPENSE,
+        category=category,
+        amount=float(payload.amount),
+        merchant=payload.merchant.strip(),
+        raw_description=payload.note.strip() if payload.note else f"Logged via Call Kharcha ({account.value})",
+        verification_status=VerificationStatus.VERIFIED,
+        confidence=1.0,
+        source=TransactionSource.CASH_CHECKIN,
+        date_confirmed=True,
+    )
+    db.commit()
+
+    snap = compute_financial_snapshot(db, uid)
+    mode_label = "cash" if account == AccountType.CASH else "bank UPI"
+    return VoiceExpenseResponse(
+        transaction_id=txn.id,
+        new_safe_to_spend=snap.safe_to_spend,
+        spoken_confirmation=(
+            f"Logged {_fmt_rupees(txn.amount)} at {txn.merchant} from {mode_label}. "
+            f"Your updated safe to spend is {_fmt_rupees(snap.safe_to_spend)}."
+        ),
+    )
+
+
+@router.post("/split", response_model=VoiceSplitResponse, status_code=status.HTTP_201_CREATED)
+def voice_log_split(
+    payload: VoiceSplitRequest,
+    _auth: None = Depends(_verify_voice_tools_key),
+    db: Session = Depends(get_db),
+) -> VoiceSplitResponse:
+    uid = _resolve_user_id(db, payload.user_id)
+    raw_dir = (payload.direction or "owed_to_me").strip().lower()
+    if raw_dir in {"i_owe", "you_owe", "owe"}:
+        db_direction = "you_owe"
+        phrase = f"you owe {payload.friend_name.strip()} {_fmt_rupees(payload.amount)}"
+    else:
+        db_direction = "owed_to_you"
+        phrase = f"{payload.friend_name.strip()} owes you {_fmt_rupees(payload.amount)}"
+
+    split_id = f"spl_{uuid.uuid4().hex[:10]}"
+    entry = SplitEntry(
+        id=split_id,
+        session_id=uid,
+        user_id=uid,
+        person_name=payload.friend_name.strip(),
+        amount=float(payload.amount),
+        direction=db_direction,
+        description=payload.note.strip() if payload.note else "Logged via Call Kharcha",
+        settled=False,
+    )
+    db.add(entry)
+    db.commit()
+
+    return VoiceSplitResponse(
+        split_id=split_id,
+        spoken_confirmation=f"Got it, I noted in your splits ledger that {phrase}.",
+    )

@@ -1,8 +1,11 @@
 import { createElement, useEffect } from 'react'
+import { DEMO_USER_ID } from '../api/client'
+import { useSession } from '../context/SessionContext'
 
 const SARVAM_RUNTIME_PREFIX = 'https://apps.sarvam.ai/api/app-runtime/'
 
 export function SarvamVoiceWidget() {
+  const { currentUser, bumpLedgerVersion } = useSession()
   const sessionEndpoint =
     (import.meta.env.VITE_SARVAM_SESSION_ENDPOINT as string | undefined)?.trim() || '/api/sarvam/'
   const normalizedEndpoint = sessionEndpoint.endsWith('/') ? sessionEndpoint : `${sessionEndpoint}/`
@@ -16,9 +19,7 @@ export function SarvamVoiceWidget() {
   const workspaceId =
     (import.meta.env.VITE_SARVAM_WORKSPACE_ID as string | undefined)?.trim() ||
     '01a2a74b-84ab-7381-88f8-cc2f7bd45d62'
-  const userId =
-    (import.meta.env.VITE_SARVAM_USER_ID as string | undefined)?.trim() ||
-    'kharcha_demo_user'
+  const activeUserId = currentUser?.id || DEMO_USER_ID
   const buttonText =
     (import.meta.env.VITE_SARVAM_BUTTON_TEXT as string | undefined)?.trim() ||
     'Call Kharcha'
@@ -58,17 +59,30 @@ export function SarvamVoiceWidget() {
     }
   }, [normalizedEndpoint])
 
+  // Refresh dashboard/ledger shortly after any click inside the widget (e.g. ending a call)
+  useEffect(() => {
+    const handlePointerUp = (event: Event) => {
+      const target = event.target as HTMLElement | null
+      if (target && target.tagName?.toLowerCase() === 'sarvam-widget') {
+        window.setTimeout(() => bumpLedgerVersion(), 1200)
+      }
+    }
+    window.addEventListener('pointerup', handlePointerUp)
+    return () => window.removeEventListener('pointerup', handlePointerUp)
+  }, [bumpLedgerVersion])
+
   // @sarvam/voice-agents-embed@1.0.0 requires a non-empty `api-key` attribute before rendering.
   // We pass a non-secret placeholder here; the fetch rewrite strips it and our FastAPI
   // Level 1 passthrough at `/api/sarvam/{path:path}` injects the real key server-side.
   return createElement('sarvam-widget', {
+    key: activeUserId,
     'base-url': normalizedEndpoint,
     'session-endpoint': normalizedEndpoint,
     'api-key': 'server-proxy',
     'app-id': appId,
     'org-id': orgId,
     'workspace-id': workspaceId,
-    'user-id': userId,
+    'user-id': activeUserId,
     'button-text': buttonText,
     'interaction-type': interactionType,
     'logo-url': logoUrl,

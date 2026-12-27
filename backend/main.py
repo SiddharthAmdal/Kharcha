@@ -8,11 +8,12 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.config import get_settings
-from backend.database import SessionLocal, init_db
+from backend.database import DEMO_USER_ID, SessionLocal, init_db
 from backend.dependencies import APIError
 from backend.models import Transaction
 from backend.routers import (
     assistant,
+    auth,
     cash,
     cowork,
     dashboard,
@@ -26,6 +27,7 @@ from backend.routers import (
     transactions,
     voice_agent,
     voice_clone,
+    voice_tools,
 )
 from backend.schemas.common import HealthResponse
 from backend.seed import ensure_session_seeded, reset_and_seed_session
@@ -39,10 +41,16 @@ async def lifespan(_app: FastAPI):
     init_db()
     db = SessionLocal()
     try:
-        if db.query(Transaction).count() == 0:
-            reset_and_seed_session(db, "default_demo")
+        # Only auto-seed kharcha_demo_user when it has 0 transactions; never touch registered users
+        demo_txn_count = (
+            db.query(Transaction)
+            .filter(Transaction.session_id == DEMO_USER_ID)
+            .count()
+        )
+        if demo_txn_count == 0:
+            reset_and_seed_session(db, DEMO_USER_ID)
         else:
-            ensure_session_seeded(db, "default_demo")
+            ensure_session_seeded(db, DEMO_USER_ID)
     finally:
         db.close()
     yield
@@ -110,6 +118,7 @@ def health_check() -> HealthResponse:
     )
 
 
+app.include_router(auth.router, prefix=settings.api_prefix)
 app.include_router(demo_profile.router, prefix=settings.api_prefix)
 app.include_router(dashboard.router, prefix=settings.api_prefix)
 app.include_router(transactions.router, prefix=settings.api_prefix)
@@ -124,6 +133,7 @@ app.include_router(voice_clone.router, prefix=settings.api_prefix)
 app.include_router(splits.router, prefix=settings.api_prefix)
 app.include_router(insights_briefing.router, prefix=settings.api_prefix)
 app.include_router(cowork.router, prefix=settings.api_prefix)
+app.include_router(voice_tools.router, prefix=settings.api_prefix)
 app.include_router(voice_agent.router)
 
 

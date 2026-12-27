@@ -3,9 +3,9 @@ import uuid
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
-from backend.database import get_db
+from backend.database import DEMO_USER_ID, get_db
 from backend.dependencies import APIError, get_session_id
-from backend.models import FixedCommitment, UserProfile
+from backend.models import FixedCommitment, User, UserProfile
 from backend.schemas.common import Category
 from backend.schemas.profile import (
     DemoResetResponse,
@@ -62,11 +62,14 @@ def reset_demo(
     session_id: str = Depends(get_session_id),
     db: Session = Depends(get_db),
 ) -> DemoResetResponse:
-    reset_and_seed_session(db, session_id)
-    snapshot = compute_financial_snapshot(db, session_id)
+    # Never wipe a registered user's account; demo reset only resets demo ledgers
+    is_registered = db.query(User.id).filter(User.id == session_id).first() is not None
+    target_session = DEMO_USER_ID if is_registered else session_id
+    reset_and_seed_session(db, target_session)
+    snapshot = compute_financial_snapshot(db, target_session)
     return DemoResetResponse(
         reset=True,
-        session_id=session_id,
+        session_id=target_session,
         persona_name=DEMO_PERSONA_DISPLAY,
         message="Demo persona reset to baseline state.",
         snapshot=snapshot,

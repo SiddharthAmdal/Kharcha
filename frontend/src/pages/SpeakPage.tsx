@@ -7,7 +7,7 @@ import { Badge, Card, EmptyState, Eyebrow, Money, Spinner } from '../components/
 import { VoiceRecorder } from '../components/VoiceRecorder'
 
 export default function SpeakPage() {
-  const { notify, bumpLedgerVersion } = useSession()
+  const { notify, bumpLedgerVersion, ledgerVersion } = useSession()
   const [cashText, setCashText] = useState('')
   const [cashAudio, setCashAudio] = useState<File | null>(null)
   const [cashPreview, setCashPreview] = useState<unknown>(null)
@@ -37,7 +37,7 @@ export default function SpeakPage() {
       setSplits(openList)
     }
   }, [])
-  useEffect(() => { void loadLedger() }, [loadLedger])
+  useEffect(() => { void loadLedger() }, [loadLedger, ledgerVersion])
 
   const parseCash = async (event?: FormEvent) => {
     event?.preventDefault()

@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     sarvam_api_key: str = ""
     sarvam_voice_agents_api_key: str = ""
     cowork_api_key: str = ""
+    jwt_secret_key: str = "kharcha-dev-jwt-secret-change-in-production-32bytes"
+    voice_agent_tools_key: str = ""
     cors_origins: str = (
         "http://localhost:5173,http://127.0.0.1:5173,"
         "http://localhost:3000,http://127.0.0.1:3000,"

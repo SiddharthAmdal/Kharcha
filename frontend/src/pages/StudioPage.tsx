@@ -12,7 +12,7 @@ function savedValue(key: string) {
 }
 
 export default function StudioPage() {
-  const { notify, language } = useSession()
+  const { notify, language, ledgerVersion } = useSession()
   const [label, setLabel] = useState('Future Me')
   const [voiceFile, setVoiceFile] = useState<File | null>(null)
   const [voiceId, setVoiceId] = useState<string | null>(() => savedValue('kharcha.clonedVoiceId'))
@@ -51,7 +51,7 @@ export default function StudioPage() {
         if (firstId) setPrimaryGoalId(firstId)
       }
     })
-  }, [])
+  }, [ledgerVersion])
 
   const cloneVoice = async (event: FormEvent) => {
     event.preventDefault()

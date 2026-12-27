@@ -16,6 +16,7 @@ class UserProfile(Base):
     __tablename__ = "user_profiles"
 
     session_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(128), index=True, default="kharcha_demo_user", nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     persona_tag: Mapped[str] = mapped_column(String(64), default="college_student", nullable=False)
     monthly_allowance: Mapped[float] = mapped_column(Float, default=10000.0, nullable=False)
@@ -45,6 +46,7 @@ class FixedCommitment(Base):
     session_id: Mapped[str] = mapped_column(
         String(128), ForeignKey("user_profiles.session_id", ondelete="CASCADE"), index=True, nullable=False
     )
+    user_id: Mapped[str] = mapped_column(String(128), index=True, default="kharcha_demo_user", nullable=False)
     title: Mapped[str] = mapped_column(String(160), nullable=False)
     amount: Mapped[float] = mapped_column(Float, nullable=False)
     due_date: Mapped[date] = mapped_column(Date, nullable=False)

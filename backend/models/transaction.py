@@ -18,6 +18,7 @@ class Transaction(Base):
     session_id: Mapped[str] = mapped_column(
         String(128), ForeignKey("user_profiles.session_id", ondelete="CASCADE"), index=True, nullable=False
     )
+    user_id: Mapped[str] = mapped_column(String(128), index=True, default="kharcha_demo_user", nullable=False)
     date: Mapped[date] = mapped_column(Date, index=True, nullable=False)
     account: Mapped[str] = mapped_column(String(16), nullable=False)  # bank | cash
     type: Mapped[str] = mapped_column(String(32), nullable=False)  # TransactionType

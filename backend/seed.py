@@ -558,6 +558,27 @@ def reset_and_seed_session(
 
 def ensure_session_seeded(db: Session, session_id: str) -> UserProfile:
     profile = db.query(UserProfile).filter(UserProfile.session_id == session_id).first()
-    if profile is None:
-        return reset_and_seed_session(db, session_id)
-    return profile
+    if profile is not None:
+        return profile
+    # Never auto-seed Aarav's demo ledger onto a registered user account
+    from backend.models.user import User
+
+    registered = db.query(User).filter(User.id == session_id).first()
+    if registered is not None:
+        profile = UserProfile(
+            session_id=registered.id,
+            user_id=registered.id,
+            name=registered.name,
+            persona_tag="registered_user",
+            monthly_allowance=0.0,
+            emergency_reserve=0.0,
+            cycle_start_day=1,
+            opening_bank_balance=0.0,
+            opening_cash_balance=0.0,
+            preferred_language="en-IN",
+        )
+        db.add(profile)
+        db.commit()
+        db.refresh(profile)
+        return profile
+    return reset_and_seed_session(db, session_id)

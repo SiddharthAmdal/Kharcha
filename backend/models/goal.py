@@ -18,6 +18,7 @@ class SavingsGoal(Base):
     session_id: Mapped[str] = mapped_column(
         String(128), ForeignKey("user_profiles.session_id", ondelete="CASCADE"), index=True, nullable=False
     )
+    user_id: Mapped[str] = mapped_column(String(128), index=True, default="kharcha_demo_user", nullable=False)
     title: Mapped[str] = mapped_column(String(160), nullable=False)
     target_amount: Mapped[float] = mapped_column(Float, nullable=False)
     current_amount: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
