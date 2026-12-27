@@ -1,16 +1,20 @@
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from backend.config import get_settings
 from backend.database import SessionLocal, init_db
 from backend.dependencies import APIError
+from backend.models import Transaction
 from backend.routers import (
     assistant,
     cash,
+    cowork,
     dashboard,
     demo_profile,
     goals_simulate,
@@ -24,9 +28,10 @@ from backend.routers import (
     voice_clone,
 )
 from backend.schemas.common import HealthResponse
-from backend.seed import ensure_session_seeded
+from backend.seed import ensure_session_seeded, reset_and_seed_session
 
 settings = get_settings()
+FRONTEND_DIST_DIR = Path(__file__).resolve().parents[1] / "frontend" / "dist"
 
 
 @asynccontextmanager
@@ -34,7 +39,10 @@ async def lifespan(_app: FastAPI):
     init_db()
     db = SessionLocal()
     try:
-        ensure_session_seeded(db, "default_demo")
+        if db.query(Transaction).count() == 0:
+            reset_and_seed_session(db, "default_demo")
+        else:
+            ensure_session_seeded(db, "default_demo")
     finally:
         db.close()
     yield
@@ -87,6 +95,11 @@ async def unhandled_exception_handler(_request: Request, _exc: Exception) -> JSO
     )
 
 
+@app.get("/health", tags=["Health"])
+def root_health_check() -> dict[str, str]:
+    return {"status": "ok"}
+
+
 @app.get(f"{settings.api_prefix}/health", response_model=HealthResponse, tags=["Health"])
 def health_check() -> HealthResponse:
     return HealthResponse(
@@ -110,4 +123,32 @@ app.include_router(assistant.router, prefix=settings.api_prefix)
 app.include_router(voice_clone.router, prefix=settings.api_prefix)
 app.include_router(splits.router, prefix=settings.api_prefix)
 app.include_router(insights_briefing.router, prefix=settings.api_prefix)
+app.include_router(cowork.router, prefix=settings.api_prefix)
 app.include_router(voice_agent.router)
+
+
+if FRONTEND_DIST_DIR.is_dir():
+    _assets_dir = FRONTEND_DIST_DIR / "assets"
+    if _assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(_assets_dir)), name="frontend-assets")
+
+    _dist_root = FRONTEND_DIST_DIR.resolve()
+    _index_html = _dist_root / "index.html"
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_spa(full_path: str):
+        cleaned = full_path.lstrip("/")
+        if (
+            cleaned.startswith("api/")
+            or cleaned in {"api", "health", "docs", "redoc", "openapi.json"}
+        ):
+            raise HTTPException(status_code=404, detail="Not found")
+
+        if cleaned:
+            candidate = (_dist_root / cleaned).resolve()
+            if candidate.is_relative_to(_dist_root) and candidate.is_file():
+                return FileResponse(str(candidate))
+
+        if _index_html.is_file():
+            return FileResponse(str(_index_html))
+        raise HTTPException(status_code=404, detail="Frontend build not found")

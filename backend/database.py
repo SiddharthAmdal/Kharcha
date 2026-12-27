@@ -1,4 +1,6 @@
+import os
 from collections.abc import Generator
+from pathlib import Path
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
@@ -10,11 +12,24 @@ class Base(DeclarativeBase):
     pass
 
 
+def _ensure_sqlite_parent_dir(db_url: str) -> None:
+    if not db_url.startswith("sqlite:///"):
+        return
+    file_part = db_url[len("sqlite:///"):]
+    if not file_part or file_part == ":memory:":
+        return
+    parent = Path(file_part).parent
+    if str(parent) and str(parent) != ".":
+        os.makedirs(parent, exist_ok=True)
+
+
 settings = get_settings()
-connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
+resolved_db_url = settings.resolved_database_url
+_ensure_sqlite_parent_dir(resolved_db_url)
+connect_args = {"check_same_thread": False} if resolved_db_url.startswith("sqlite") else {}
 
 engine = create_engine(
-    settings.database_url,
+    resolved_db_url,
     connect_args=connect_args,
     future=True,
 )
@@ -37,7 +52,7 @@ def init_db() -> None:
     Base.metadata.create_all(bind=engine)
 
     # Lightweight idempotent column migration for existing SQLite kharcha.db
-    if settings.database_url.startswith("sqlite"):
+    if resolved_db_url.startswith("sqlite"):
         with engine.begin() as conn:
             cols = {
                 row[1]

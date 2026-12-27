@@ -7,7 +7,7 @@
 [![10 Indian Languages](https://img.shields.io/badge/Languages-English%20%2B%2010%20Indian%20Languages-D97706?style=for-the-badge)](#10-indian-languages-matrix)
 [![Deterministic Math](https://img.shields.io/badge/Financial%20Math-100%25%20Deterministic%20Python%20%2B%20SQL-059669?style=for-the-badge)](#architecture)
 [![Privacy First](https://img.shields.io/badge/Privacy-Local--First%20Redaction%20%2B%20PII%20Guard-7C3AED?style=for-the-badge)](#architecture)
-[![Tests](https://img.shields.io/badge/Pytest-45%2F45%20Passing-16A34A?style=for-the-badge)](#quick-start)
+[![Tests](https://img.shields.io/badge/Pytest-48%2F48%20Passing-16A34A?style=for-the-badge)](#quick-start)
 
 **Kharcha** is an AI-powered Personal Financial Reality-Check Companion & Spending Coach built for Indian college students and young earners. Instead of showing passive pie charts *after* you overspend, Kharcha intervenes **before the swipe** using deterministic **Safe-to-Spend** math, calibrated `BUY / WAIT / AVOID` impulse probabilities, a **48-Hour Impulse Shield**, Hinglish voice cash & Udhaar tracking, and **all 11 live Sarvam AI products** across **10 Indian languages**.
 
@@ -43,7 +43,7 @@ All external Sarvam SDK (`sarvamai==0.1.52`) calls are centralized in a single r
 | **8** | **Token Factory** | `glm5.3-flash` (`client.chat.completions_v2`) | Second-opinion *"Strict CA / Desi Mom / Brutally Honest"* spending roast grounded strictly in live SQLite balances and detected silent leaks | [`sarvam_service.py`](backend/services/sarvam_service.py) → `POST /api/v1/assistant/roast` |
 | **9** | **Content Studio (Voice Cloning)** | `client.voice_cloning.create_voice` / `convert` / `delete_voice` | *"Future-Self / Mom Mode"*: clone a 10–15s consent clip in-memory so Impulse Shield warnings speak in your own (or your mom's) voice, with seamless Bulbul fallback | [`voice_clone.py`](backend/routers/voice_clone.py), [`sarvam_service.py`](backend/services/sarvam_service.py) → `POST/DELETE /api/v1/voice/clone`, `/api/v1/purchase/*`, `/api/v1/briefing/weekly` |
 | **10** | **Sarvam Voice Agents ("Call Kharcha")** | `@sarvam/voice-agents-embed@1.0.0` + Level 1 passthrough (`https://apps.sarvam.ai/api/app-runtime/*`) | Live hands-free *"Call Kharcha"* voice widget embedded in the web app with server-side `X-API-Key` session passthrough (zero client key exposure) | [`voice_agent.py`](backend/routers/voice_agent.py) (`/api/sarvam/{path:path}`), [`index.html`](frontend/index.html), [`SarvamVoiceWidget.tsx`](frontend/src/components/SarvamVoiceWidget.tsx) |
-| **11** | **Sarvam Cowork (Weekly Spend Watch)** | Custom Cowork Skill (`kharcha-weekly-spend-watch`) consuming `GET /api/v1/briefing/weekly` | Zero-hallucination Sunday-evening weekly financial digest, 48-Hour Impulse Shield scorecard, and savings-goal check-in ready for Cowork & scheduled Gmail delivery | [`cowork/kharcha-weekly-spend-watch/SKILL.md`](cowork/kharcha-weekly-spend-watch/SKILL.md), [`insights_briefing.py`](backend/routers/insights_briefing.py) (`GET /api/v1/briefing/weekly`) |
+| **11** | **Sarvam Cowork (Weekly Spend Watch)** | Custom Cowork Skill (`kharcha-weekly-spend-watch`) + Indus Cowork API (`GET /api/v1/cowork/weekly-digest`) | Zero-hallucination Sunday-evening weekly financial digest, 48-Hour Impulse Shield scorecard, and savings-goal check-in with optional `X-Cowork-Key` auth | [`cowork.py`](backend/routers/cowork.py), [`cowork/kharcha-weekly-spend-watch/SKILL.md`](cowork/kharcha-weekly-spend-watch/SKILL.md), [`insights_briefing.py`](backend/routers/insights_briefing.py) |
 
 ---
 
@@ -137,7 +137,7 @@ cp .env.example .env
 ### 3. Run the Full Automated Test Suite
 ```bash
 .venv/bin/pytest -v
-# 45 passed (Days 1–4, 11-Product Stack, and High-Impact Upgrades)
+# 48 passed (Days 1–4, 11-Product Stack, Cowork API, and High-Impact Upgrades)
 ```
 
 ---
@@ -154,7 +154,7 @@ All endpoints accept optional header `X-Demo-Session: <id>` (defaults to `"defau
 | **Cash & Udhaar Splits** | `POST /cash/checkin/parse`, `POST /cash/checkin/confirm`, `POST /splits/parse`, `POST /splits/confirm`, `GET /splits`, `PATCH /splits/{split_id}/settle` |
 | **Impulse Engine & Shield** | `POST /purchase/assess`, `POST /purchase/{assessment_id}/override`, `GET/POST /shield`, `PATCH /shield/{id}`, `POST /impulse/{item_id}/resist` |
 | **Goals, Leaks & Simulator** | `GET/POST /goals`, `PATCH/DELETE /goals/{id}`, `POST /simulate`, `GET /insights/leaks` |
-| **Assistant, Voice & Briefing** | `POST /assistant/query`, `POST /assistant/voice`, `POST /assistant/roast`, `POST/DELETE /voice/clone`, `GET /briefing/weekly` |
+| **Assistant, Voice & Briefing** | `POST /assistant/query`, `POST /assistant/voice`, `POST /assistant/roast`, `POST/DELETE /voice/clone`, `GET /briefing/weekly`, `GET /cowork/weekly-digest` |
 
 ### Live Unmocked Verification Notes
 All 9 Sarvam AI integrations have been verified live against `https://api.sarvam.ai` (zero mocks, `fallback_used: false`):

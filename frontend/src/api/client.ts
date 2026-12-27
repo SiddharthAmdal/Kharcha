@@ -1,6 +1,6 @@
 export type JsonRecord = Record<string, unknown>
 
-const DEFAULT_API_BASE = 'http://127.0.0.1:8000/api/v1'
+const DEFAULT_API_BASE = import.meta.env.DEV ? 'http://127.0.0.1:8000/api/v1' : '/api/v1'
 const rawBase = (import.meta.env.VITE_API_BASE_URL || DEFAULT_API_BASE).replace(/\/$/, '')
 export const API_BASE_URL = rawBase.endsWith('/api/v1') ? rawBase : `${rawBase}/api/v1`
 const SESSION_KEY = 'kharcha.demoSessionId'
