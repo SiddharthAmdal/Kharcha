@@ -1128,6 +1128,23 @@ class SarvamService:
             "detected_language": detected_lang,
         }
 
+    @staticmethod
+    def _humanize_for_tts(text: str) -> str:
+        """
+        Convert raw snake_case identifiers (e.g. safe_to_spend, total_available) into
+        plain words with spaces so Bulbul / cloned TTS never reads 'underscore' aloud.
+        """
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return ""
+        cleaned = re.sub(
+            r"\b([a-zA-Z0-9]+(?:_[a-zA-Z0-9]+)+)\b",
+            lambda m: m.group(1).replace("_", " "),
+            cleaned,
+        )
+        cleaned = cleaned.replace("`", "")
+        return cleaned
+
     def synthesize_speech(
         self,
         text: str,
@@ -1138,7 +1155,7 @@ class SarvamService:
         Synthesize concise spoken response using Bulbul v4 Flash (12s timeout).
         Degrades gracefully to audio_base64=None, tts_available=False on any failure (never 500s).
         """
-        clean_text = (text or "").strip()
+        clean_text = self._humanize_for_tts(text)
         if not clean_text:
             return {
                 "audio_base64": None,
@@ -2057,7 +2074,7 @@ class SarvamService:
         Synthesize speech using a saved cloned voice_id (15s timeout).
         Falls back seamlessly to bulbul:v4-flash synthesize_speech if cloning synthesis fails.
         """
-        clean_text = (text or "").strip()
+        clean_text = self._humanize_for_tts(text)
         lang = language_code if language_code in SUPPORTED_LANGUAGES else "en-IN"
         client = self._get_client()
 

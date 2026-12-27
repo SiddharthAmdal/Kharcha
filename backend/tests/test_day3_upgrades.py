@@ -663,3 +663,64 @@ def test_voice_agent_level1_passthrough_forwards_method_params_headers_and_body(
     assert captured["headers"]["X-API-Key"] == "sk_test_voice_agent_key"
     assert "application/json" in captured["headers"]["Content-Type"]
     assert b"Kharcha-Co--ab64af69-2539" in captured["content"]
+
+
+def test_root_health_and_cowork_weekly_digest_auth_and_payload(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    # Root /health check for Railway
+    h = client.get("/health")
+    assert h.status_code == 200
+    assert h.json() == {"status": "ok"}
+
+    # Force deterministic fallback for briefing script so test runs offline
+    monkeypatch.setattr(sarvam_service, "_get_client", lambda: None)
+    monkeypatch.delenv("COWORK_API_KEY", raising=False)
+
+    # Unset COWORK_API_KEY -> open in local dev
+    headers = {"X-Demo-Session": "cowork_digest_session"}
+    r_open = client.get("/api/v1/cowork/weekly-digest", headers=headers)
+    assert r_open.status_code == 200
+    data = r_open.json()
+    assert data["skill"] == "kharcha-weekly-spend-watch"
+    assert data["digest_payload"]["safe_to_spend"] == 2250.0
+    assert data["spoken_summary"]
+
+    # Set COWORK_API_KEY -> requires matching X-Cowork-Key header
+    monkeypatch.setenv("COWORK_API_KEY", "secret-cowork-token")
+    r_missing = client.get("/api/v1/cowork/weekly-digest", headers=headers)
+    assert r_missing.status_code == 401
+    r_wrong = client.get(
+        "/api/v1/cowork/weekly-digest",
+        headers={**headers, "X-Cowork-Key": "wrong-token"},
+    )
+    assert r_wrong.status_code == 401
+    r_ok = client.get(
+        "/api/v1/cowork/weekly-digest",
+        headers={**headers, "X-Cowork-Key": "secret-cowork-token"},
+    )
+    assert r_ok.status_code == 200
+    assert r_ok.json()["digest_payload"]["safe_to_spend"] == 2250.0
+
+
+def test_humanize_for_tts_removes_snake_case_underscores():
+    raw = "Your `safe_to_spend` is ₹2,250 and total_available is ₹7,450 (net_split_balance: ₹150)."
+    cleaned = sarvam_service._humanize_for_tts(raw)
+    assert "_" not in cleaned
+    assert "`" not in cleaned
+    assert "safe to spend" in cleaned
+    assert "total available" in cleaned
+    assert "net split balance" in cleaned
+
+
+def test_database_path_resolution_for_railway_volume():
+    from backend.config import Settings
+
+    s_abs = Settings(database_path="/data/kharcha.db")
+    assert s_abs.resolved_database_url == "sqlite:////data/kharcha.db"
+
+    s_rel = Settings(database_path="./local_test.db")
+    assert s_rel.resolved_database_url == "sqlite:///./local_test.db"
+
+    s_default = Settings(database_path="")
+    assert s_default.resolved_database_url == s_default.database_url
