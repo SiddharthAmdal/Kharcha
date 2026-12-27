@@ -210,11 +210,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [syncActiveCaller])
 
   const logoutToDemo = useCallback(() => {
+    void apiJson('/auth/logout', {}).catch(() => { /* best-effort server handoff clear */ })
     setAuthToken(null)
     setCurrentUser(null)
+    try {
+      localStorage.removeItem('kharcha.clonedVoiceId')
+      localStorage.removeItem('kharcha.clonedVoiceLabel')
+    } catch { /* ignore */ }
     setLedgerVersion((v) => v + 1)
     syncActiveCaller()
-    notify({ title: 'Switched to Demo Mode', message: 'Viewing Aarav’s demo pocket ledger.', tone: 'info' })
+    notify({ title: 'Logged out', message: 'Switched back to Aarav’s demo ledger.', tone: 'info' })
   }, [notify, syncActiveCaller])
 
   useEffect(() => {
