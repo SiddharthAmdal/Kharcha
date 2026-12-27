@@ -288,3 +288,15 @@ def update_onboarding(
         user=_build_user_response(db, user),
         snapshot=snapshot,
     )
+
+
+@router.post("/logout")
+def logout_user() -> dict[str, str]:
+    """
+    Stateless JWT logout helper: clears any active Call Kharcha caller handoff
+    back to `kharcha_demo_user` so voice calls immediately revert to Demo Mode.
+    """
+    from backend.routers.voice_tools import clear_active_caller
+
+    clear_active_caller()
+    return {"status": "ok", "message": "Signed out cleanly."}

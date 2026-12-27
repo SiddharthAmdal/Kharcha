@@ -124,8 +124,8 @@ function Layout() {
             >
               <Badge color="lavender" className="demo-badge"><span className="live-dot" /> <strong>{firstName}</strong></Badge>
             </button>
-            <button type="button" className="reset-button" onClick={logoutToDemo} title="Switch back to Aarav Demo">
-              <LogOut size={14} /><span>Switch to Demo</span>
+            <button type="button" className="reset-button" onClick={logoutToDemo} title="Log out and switch back to Aarav (Demo)">
+              <LogOut size={14} /><span>Log out</span>
             </button>
           </>
         ) : (

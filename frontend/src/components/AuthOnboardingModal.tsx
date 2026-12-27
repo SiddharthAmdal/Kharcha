@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { ArrowRight, Check, FileUp, Plus, ShieldCheck, Sparkles, Trash2, UserPlus } from 'lucide-react'
+import { ArrowRight, Check, FileUp, LogOut, Plus, ShieldCheck, Sparkles, Trash2, UserPlus } from 'lucide-react'
 import { apiForm, apiJson, asRecord, getField, type JsonRecord } from '../api/client'
 import { useSession, type AuthUser } from '../context/SessionContext'
 import { Badge, Modal, Spinner } from './ui'
@@ -21,7 +21,7 @@ export function AuthOnboardingModal({
   initialMode?: 'register' | 'login' | 'edit'
   onClose: () => void
 }) {
-  const { currentUser, setAuthenticatedSession, refreshAuthUser, bumpLedgerVersion, notify } = useSession()
+  const { currentUser, setAuthenticatedSession, refreshAuthUser, logoutToDemo, bumpLedgerVersion, notify } = useSession()
   const [mode, setMode] = useState<'register' | 'login' | 'edit'>(initialMode)
   const [step, setStep] = useState<1 | 2 | 3>(1)
   const [busy, setBusy] = useState(false)
@@ -298,9 +298,20 @@ export function AuthOnboardingModal({
                 </label>
               </div>
               {error && <p className="inline-error">{error}</p>}
-              <button className="button button-primary button-wide" type="submit" disabled={busy}>
-                {busy ? <Spinner label="Saving profile…" /> : <>Continue to Goals <ArrowRight size={15} /></>}
-              </button>
+              <div className="onboarding-actions">
+                {mode === 'edit' && currentUser && (
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    onClick={() => { logoutToDemo(); onClose() }}
+                  >
+                    <LogOut size={14} /> Log out
+                  </button>
+                )}
+                <button className="button button-primary button-wide" type="submit" disabled={busy}>
+                  {busy ? <Spinner label="Saving profile…" /> : <>Continue to Goals <ArrowRight size={15} /></>}
+                </button>
+              </div>
             </form>
           )}
 
