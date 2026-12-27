@@ -1,5 +1,5 @@
 import { createElement, useEffect } from 'react'
-import { DEMO_USER_ID } from '../api/client'
+import { apiJson, DEMO_USER_ID } from '../api/client'
 import { useSession } from '../context/SessionContext'
 
 const SARVAM_RUNTIME_PREFIX = 'https://apps.sarvam.ai/api/app-runtime/'
@@ -59,16 +59,26 @@ export function SarvamVoiceWidget() {
     }
   }, [normalizedEndpoint])
 
-  // Refresh dashboard/ledger shortly after any click inside the widget (e.g. ending a call)
+  // Refresh active-caller TTL on widget click, and refresh dashboard/ledger shortly after interaction
   useEffect(() => {
+    const handlePointerDown = (event: Event) => {
+      const target = event.target as HTMLElement | null
+      if (target && target.tagName?.toLowerCase() === 'sarvam-widget') {
+        void apiJson('/voice-tools/active-caller', {}).catch(() => { /* best-effort handoff */ })
+      }
+    }
     const handlePointerUp = (event: Event) => {
       const target = event.target as HTMLElement | null
       if (target && target.tagName?.toLowerCase() === 'sarvam-widget') {
         window.setTimeout(() => bumpLedgerVersion(), 1200)
       }
     }
+    window.addEventListener('pointerdown', handlePointerDown)
     window.addEventListener('pointerup', handlePointerUp)
-    return () => window.removeEventListener('pointerup', handlePointerUp)
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown)
+      window.removeEventListener('pointerup', handlePointerUp)
+    }
   }, [bumpLedgerVersion])
 
   // @sarvam/voice-agents-embed@1.0.0 requires a non-empty `api-key` attribute before rendering.

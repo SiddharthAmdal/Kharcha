@@ -364,3 +364,70 @@ def test_idempotent_sqlite_migration_adds_regret_columns_on_legacy_db(tmp_path: 
         assert txn is not None
         assert txn.is_regretted is False
         assert txn.regret_note is None
+
+
+def test_active_caller_handoff_and_expiry_fallback(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import timedelta
+    from backend.routers import voice_tools as vt
+
+    monkeypatch.delenv("VOICE_AGENT_TOOLS_KEY", raising=False)
+    vt.clear_active_caller()
+
+    # Register a new user with distinct balances (safe_to_spend = 7500 + 500 - 500 = 7500)
+    reg = _register_user(
+        client,
+        "meera.handoff@example.com",
+        "Meera Nair",
+        monthly_budget=20000,
+        bank_balance=7500,
+        cash_balance=500,
+        emergency_reserve=500,
+    )
+    meera_id = reg["user"]["id"]
+    meera_hdr = {"Authorization": f"Bearer {reg['access_token']}"}
+
+    # 1. Register Meera as active caller via JWT
+    reg_caller = client.post("/api/v1/voice-tools/active-caller", headers=meera_hdr)
+    assert reg_caller.status_code == 200
+    assert reg_caller.json() == {"status": "ok", "user_id": meera_id}
+
+    # 2. /voice-tools/context with omitted, "auto", OR "kharcha_demo_user" all resolve to Meera
+    for query in ("", "?user_id=auto", "?user_id=kharcha_demo_user"):
+        ctx = client.get(f"/api/v1/voice-tools/context{query}")
+        assert ctx.status_code == 200
+        assert ctx.json()["user_id"] == meera_id
+        assert ctx.json()["user_name"] == "Meera Nair"
+        assert ctx.json()["safe_to_spend"] == 7500.0
+
+    # 3. /voice-tools/shield with user_id="kharcha_demo_user" writes to Meera's ledger (not Aarav)
+    shd = client.post(
+        "/api/v1/voice-tools/shield",
+        json={"user_id": "kharcha_demo_user", "item_name": "Kindle Paperwhite", "amount": 13999.0},
+    )
+    assert shd.status_code == 201
+    shield_id = shd.json()["shield_id"]
+
+    meera_shields = client.get("/api/v1/shield", headers=meera_hdr).json()["items"]
+    assert any(item["id"] == shield_id for item in meera_shields)
+
+    # 4. Calling /active-caller without JWT (Switch to Demo / Logout) falls back to Aarav
+    cleared = client.post("/api/v1/voice-tools/active-caller")
+    assert cleared.status_code == 200
+    assert cleared.json() == {"status": "ok", "user_id": DEMO_USER_ID}
+
+    demo_ctx = client.get("/api/v1/voice-tools/context")
+    assert demo_ctx.status_code == 200
+    assert demo_ctx.json()["user_id"] == DEMO_USER_ID
+    assert demo_ctx.json()["safe_to_spend"] == 2250.0
+
+    # 5. Expiring the 15-minute TTL also falls back cleanly to kharcha_demo_user
+    client.post("/api/v1/voice-tools/active-caller", headers=meera_hdr)
+    with vt._ACTIVE_CALLER_LOCK:
+        vt._ACTIVE_CALLER["expires_at"] = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+    expired_ctx = client.get("/api/v1/voice-tools/context")
+    assert expired_ctx.status_code == 200
+    assert expired_ctx.json()["user_id"] == DEMO_USER_ID
+    vt.clear_active_caller()
