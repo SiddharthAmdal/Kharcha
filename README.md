@@ -12,7 +12,7 @@
 | **Live Production App (HTTPS)** | https://kharcha-production-8d031281.up.railway.app |
 | **Health Check** | https://kharcha-production-8d031281.up.railway.app/health |
 | **Interactive Swagger Docs** | https://kharcha-production-8d031281.up.railway.app/docs |
-| **Demo Video** | https://drive.google.com/file/d/1RCRCGMkpJfDHHlu5F-2GQIFttzfP6WGB/view?usp=drive_link |
+| **Demo Video** | https://www.youtube.com/watch?v=2Dei2Sb5wC4 |
 
 *(Kharcha is a personal spending coach and reality-check companion, not a SEBI-registered investment or tax advisor.)*
 
