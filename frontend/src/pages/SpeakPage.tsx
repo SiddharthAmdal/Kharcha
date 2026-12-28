@@ -179,7 +179,8 @@ export default function SpeakPage() {
         text
           .replace(/\b[A-Z]{5}[0-9]{4}[A-Z]\b/g, '[MASKED_PAN]')
           .replace(/\b[A-Z]{4}0[A-Z0-9]{6}\b/g, '[MASKED_IFSC]')
-          .replace(/\b\d{10,}\b/g, '[MASKED_ID]')
+          .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[MASKED_EMAIL]')
+          .replace(/(?<!\d)\d{10,}(?!\d)/g, '[MASKED_ID]')
       const redactedRows = rawSampleRows.map((row) => ({
         ...row,
         desc: maskPiiLocally(row.desc),
