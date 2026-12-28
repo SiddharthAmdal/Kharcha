@@ -1,20 +1,38 @@
 # Kharcha — AI Financial Co-Pilot & Impulse-Pause Voice Agent
 
-**Kharcha** (*Know How All Rupees Can Help*) is a personal spending co-pilot built for Indian college students and young earners competing in the **Sarvam AI Year-End Hackathon** (*Resolution 03: Save More Money*). Instead of showing passive expense charts *after* you overspend, Kharcha intervenes **before the swipe** using 100% deterministic Python + SQLite financial math (zero LLM arithmetic), **Regret Memory**, a **48-Hour Impulse Shield**, **30/60/90-day forecasting**, and all **11/11 Sarvam AI products** wired live end-to-end—including a hands-free **Call Kharcha** voice agent with real database read/write tools and **Indus Cowork** weekly digests.
+**Kharcha** (*Know How All Rupees Can Help*) is an Indian personal spending co-pilot built for the **Sarvam AI Year-End Hackathon** (*Resolution 03: Save More Money*). Instead of showing passive expense charts *after* you overspend, Kharcha intervenes **before the swipe** using 100% deterministic Python + SQLite financial math (zero LLM arithmetic), **Regret Memory**, a **48-Hour Impulse Shield**, **30/60/90-day forecasting**, and all **11/11 Sarvam AI products** wired live end-to-end — including a hands-free **Call Kharcha** voice agent with real database read/write tools and **Indus Cowork** weekly digests.
 
 [![Live Demo](https://img.shields.io/badge/Live%20App-HTTPS%20on%20Railway-0F766E?style=for-the-badge)](https://kharcha-production-8d031281.up.railway.app)
-[![Demo Video](https://img.shields.io/badge/Demo%20Video-Watch%20Walkthrough-DC2626?style=for-the-badge)](https://www.youtube.com/watch?v=2Dei2Sb5wC4)
+[![Demo Video](https://img.shields.io/badge/Demo%20Video-YouTube%20Walkthrough-DC2626?style=for-the-badge)](https://www.youtube.com/watch?v=2Dei2Sb5wC4)
+[![CI](https://img.shields.io/github/actions/workflow/status/SiddharthAmdal/Kharcha/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/SiddharthAmdal/Kharcha/actions/workflows/ci.yml)
 [![11/11 Sarvam Products](https://img.shields.io/badge/Sarvam%20AI%20Stack-11%2F11%20Live%20Products-2563EB?style=for-the-badge)](#sarvam-ai-integration-1111-products-live)
+[![10 Indian Languages](https://img.shields.io/badge/Languages-English%20%2B%2010%20Indian%20Languages-D97706?style=for-the-badge)](docs/SARVAM_INTEGRATION.md#2-10-indian-languages-matrix-supported_languages)
 [![Tests](https://img.shields.io/badge/Pytest-59%2F59%20Passing-16A34A?style=for-the-badge)](#local-setup-environment-variables--verification)
+[![License: MIT](https://img.shields.io/badge/License-MIT-6D28D9?style=for-the-badge)](LICENSE)
+
+[**Live Demo**](https://kharcha-production-8d031281.up.railway.app) · [**Demo Video**](https://www.youtube.com/watch?v=2Dei2Sb5wC4) · [**Quick Start**](#local-setup-environment-variables--verification) · [**What it cannot do yet**](#what-it-cannot-do-yet) · [**System Design**](docs/SYSTEM_DESIGN.md)
 
 | Resource | Link |
 | :--- | :--- |
 | **Live Production App (HTTPS)** | https://kharcha-production-8d031281.up.railway.app |
 | **Health Check** | https://kharcha-production-8d031281.up.railway.app/health |
 | **Interactive Swagger Docs** | https://kharcha-production-8d031281.up.railway.app/docs |
-| **Demo Video** | https://www.youtube.com/watch?v=2Dei2Sb5wC4 |
+| **Demo Video (YouTube)** | https://www.youtube.com/watch?v=2Dei2Sb5wC4 |
 
 *(Kharcha is a personal spending coach and reality-check companion, not a SEBI-registered investment or tax advisor.)*
+
+![Kharcha Safe-to-Spend Dashboard in Demo Mode](docs/images/hero-dashboard.png)
+
+---
+
+## A Look Inside
+
+| | |
+| :---: | :---: |
+| ![Sarvam Prism Purchase Check](docs/images/prism-purchase-check.png)<br>**Impulse Purchase Check (Sarvam Prism + Regret Memory)**<br>Calibrated `BUY / WAIT / AVOID` probabilities paired with exact past regretted buys. | ![Regret Memory & 48-Hour Impulse Shield](docs/images/regret-memory-impulse-shield.png)<br>**48-Hour Impulse Shield, Personality & Regret Ledger**<br>Lock wants for 48 hours, boost goals on resistance, and flag regretted expenses inline. |
+| ![Call Kharcha Live Voice Agent](docs/images/call-kharcha-voice.png)<br>**Call Kharcha (Sarvam Samvaad Voice Agent)**<br>Hands-free voice co-pilot routed through our same-origin proxy with 5 live DB tools. | ![Speak & Log + Udhaar Splits](docs/images/speak-log-udhar.png)<br>**Speak & Log (Saaras v4) + Udhaar Splits**<br>Hinglish voice/text logging splitting `Bank / UPI` vs `Cash` with explicit cash reconciliation. |
+| ![Statement PII Guard Redaction](docs/images/statement-pii-guard.png)<br>**Local-First Statement Import & PII Guard**<br>1-click sample statement demonstrating browser-side PAN, IFSC & UTR masking before upload. | ![30/60/90-Day Forecast & Voice Clone Studio](docs/images/insights-forecast.png)<br>**Voice Clone Studio & 30/60/90-Day Forecast**<br>Future-Self/Mom voice warnings and 3-scenario deterministic goal-runway projections. |
+| ![Multilingual Ask Kharcha in Hindi](docs/images/multilingual-ui.png)<br>**10 Indian Languages (Mayura + Bulbul v4 Flash)**<br>Colloquial Hindi/regional translation and spoken audio grounded strictly in SQLite numbers. | ![Hero Dashboard Overview](docs/images/hero-dashboard.png)<br>**Safe-to-Spend Dashboard & Unusual Spikes**<br>Live Bank/UPI & Cash split, Primary Goal progress, Silent Leaks, and Anomaly Detection. |
 
 ---
 
@@ -31,14 +49,59 @@ Open **https://kharcha-production-8d031281.up.railway.app** — no login wall re
 
 ---
 
+## How Kharcha Works
+
+**Core Engineering Principle: Numbers come from deterministic backend code, not AI.**
+
+Every rupee total in Kharcha is calculated in pure Python + SQLite ([`backend/services/finance_engine.py`](backend/services/finance_engine.py)) using unrounded intermediate floats (`Safe-to-Spend = Bank + Cash − Reserved Commitments − Emergency Reserve − Pending Goal Pledges`). Sarvam AI models receive that exact math snapshot to classify, coach, translate, and speak — they **never** compute balances.
+
+### 1. Purchase Check Flow (Deterministic Math + Regret Memory + Sarvam Prism / 105B)
+
+```mermaid
+flowchart LR
+    Input["User Item or Product Screenshot"]
+    OCR["Sarvam Document AI + pii_guard.scrub_pii"]
+    Math["finance_engine.py\nSafe-to-Spend + Shortfall + Goal Delay"]
+    Regret["Regret Memory Query\nMatching-Category Past Regrets"]
+    Prism["Sarvam Prism\nCalibrated BUY / WAIT / AVOID"]
+    Coach["Sarvam 105B + Mayura + Bulbul / Cloned Voice\nGrounded Explanation & Audio"]
+    Shield["48-Hour Impulse Shield\nor Resist -> Boost Goal"]
+
+    Input -->|"Optional Image"| OCR --> Math
+    Input -->|"Manual JSON"| Math
+    Math --> Prism
+    Regret --> Coach
+    Prism --> Coach --> Shield
+```
+
+### 2. Call Kharcha Flow (Same-Origin Proxy + Active-Caller Handoff + 5 Live Voice Tools)
+
+```mermaid
+flowchart LR
+    Browser["Browser SPA\n(Logged-In JWT or Demo Mode)"]
+    Handoff["POST /api/v1/voice-tools/active-caller\n15-Min TTL Active-Caller Store"]
+    Proxy["FastAPI Level 1 Proxy\n/api/sarvam/{path:path}\nServer-Side X-API-Key"]
+    Samvaad["Sarvam Samvaad\nVoice Agent Runtime"]
+    Tools["5 Live Voice Tools\n/api/v1/voice-tools/*\n(context, evaluate, shield, expense, split)"]
+    DB[("SQLite Ledger\nMulti-Tenant user_id")]
+
+    Browser -->|"Register JWT user_id"| Handoff
+    Browser -->|"WSS Session Request"| Proxy -->|"Signed WSS URL"| Samvaad
+    Samvaad -->|"X-Voice-Agent-Key"| Tools
+    Handoff -.->|"Resolves active user_id"| Tools
+    Tools <--> DB
+```
+
+---
+
 ## Core Features & Push 2 Intelligence (Deterministic Backend)
 
-Every rupee calculation lives in [`backend/services/finance_engine.py`](backend/services/finance_engine.py) using unrounded intermediate floats and SQLite persistence — LLMs only coach, never calculate.
+Every rupee calculation lives in [`backend/services/finance_engine.py`](backend/services/finance_engine.py) — LLMs only coach, never calculate.
 
 - **Safe-to-Spend Engine:** Computes real spendable money (`max(0, (bank_balance + cash_balance) - reserved_commitments - emergency_reserve - pending_goal_contributions)`) plus `true_safe_to_spend_after_splits` (`max(0, safe_to_spend + total_owed_to_you - total_you_owe)`). ATM transfers and flagged duplicates are excluded from spend/income totals.
 - **Weaponized Regret Memory:** Flag any transaction via `PATCH /api/v1/transactions/{id}/regret` with a personal note (`GET /api/v1/insights/regrets`). Both **Ask Kharcha** (`POST /api/v1/purchase/evaluate`), **Roast Arena**, and **Call Kharcha** (`GET /api/v1/voice-tools/context`, `POST /api/v1/voice-tools/evaluate`) cite your exact past regretted spend when warning you about new impulse buys.
 - **48-Hour Impulse Shield:** Locks non-essential wants for 48 hours (`POST /api/v1/shield` or mid-call via voice) and lets users click **I resisted → Boost Goal** (`POST /api/v1/impulse/{id}/resist`) to redirect saved rupees directly into their top savings goal.
-- **Financial Personality & Silent Leak + Anomaly Alerts:** Deterministically classifies users into relatable Indian archetypes (*Midnight Swiggy Bandit*, *Impulse Collector*, *The Group Banker*, *Weekend Splurger*, *Silent Strategist*, *Balanced Builder*) via `GET /api/v1/insights/personality`, and flags late-night spends, recurring subscriptions, micro-spend leaks, and **Unusual Spikes & Anomalies** (`>= 2.2x` category median or `> 25%` of monthly budget) via `GET /api/v1/insights/leaks`.
+- **Financial Personality & Silent Leak + Anomaly Alerts:** Deterministically classifies users into relatable Indian archetypes (*Midnight Swiggy Bandit*, *Impulse Collector*, *The Group Banker*, *Weekend Splurger*, *Silent Strategist*, *Balanced Builder*) via `GET /api/v1/insights/personality`, and flags late-night spends, recurring subscriptions, micro-spend leaks, and **Unusual Spikes & Anomalies** (`>= 2.2x` leave-one-out category median or `> 25%` of monthly budget) via `GET /api/v1/insights/leaks`.
 - **30/60/90-Day Forecast (Studio):** `GET /api/v1/insights/forecast` compares **Current Pace**, **Cut Leaks**, and **Impulse Shield + Zero Regret** across 30, 60, and 90 days with runway days, monthly savings delta, and exact `days_saved_on_goal`.
 - **Privacy-First Statement & Receipt Ingestion:** `POST /api/v1/ingest/statement` rejects raw file uploads (`400 RAW_STATEMENT_REJECTED`) and unmasked PAN/IFSC/UTR/emails (`422 PII_DETECTED`), while `POST /api/v1/ingest/receipt` processes UPI screenshots and PDF statements strictly in-memory with hardened PDF metadata filtering and a 1-click **Sample Statement (with dummy PAN/IFSC)** judge preset.
 
@@ -68,7 +131,7 @@ When a user signs in, finishes onboarding, loads their authenticated dashboard, 
 - **Custom API:** [`backend/routers/cowork.py`](backend/routers/cowork.py) exposes `GET /api/v1/cowork/weekly-digest` with optional constant-time `X-Cowork-Key` header auth (`COWORK_API_KEY`).
 
 ### 3. Complete 11/11 Sarvam Stack Summary
-Centralized in [`backend/services/sarvam_service.py`](backend/services/sarvam_service.py) (`sarvamai>=0.1.52`) with strict timeouts, `_humanize_for_tts` sanitization, and deterministic fallbacks:
+Centralized in [`backend/services/sarvam_service.py`](backend/services/sarvam_service.py) (`sarvamai>=0.1.52`) with strict timeouts, `_humanize_for_tts` sanitization, and deterministic fallbacks (see full audit in [`docs/SARVAM_INTEGRATION.md`](docs/SARVAM_INTEGRATION.md)):
 1. **Sarvam 105B** (`sarvam-105b-conversations`) — merchant cleanup, Hinglish NLU, grounded purchase explanations, personality 1-liners, SQL assistant, 30s weekly briefing.
 2. **Sarvam Prism** (`sarvam-prism`) — calibrated `BUY / WAIT / AVOID` probabilities & transaction classification.
 3. **Document AI (Sarvam Vision)** — in-memory OCR for UPI receipts, product pages, and PDF bank statements.
@@ -80,6 +143,16 @@ Centralized in [`backend/services/sarvam_service.py`](backend/services/sarvam_se
 9. **Content Studio (Voice Cloning)** — *"Future-Self / Mom Mode"* instant voice cloning for Impulse Shield warnings.
 10. **Sarvam Voice Agents** — live **Call Kharcha** widget + 5 DB tools + Active-Caller Handoff.
 11. **Indus Cowork** — `kharcha-weekly-spend-watch` skill + `GET /api/v1/cowork/weekly-digest`.
+
+---
+
+## What It Cannot Do Yet
+
+We intentionally keep scope honest and transparent:
+- **No live bank / UPI Account Aggregator auto-sync yet:** Kharcha relies on local-first PII-masked statement import, UPI/receipt OCR, and 2-second Hinglish voice/manual logging rather than direct banking credentials or Android SMS reading.
+- **Single-node SQLite on Railway:** Production currently runs on a persistent Railway volume (`/data/kharcha.db`) with an in-memory Active-Caller Handoff store; horizontal multi-replica scaling will move both to PostgreSQL + Redis (SQLAlchemy 2.0 models are already portable).
+- **Behavioral spending coach, not regulated financial advice:** Kharcha does not provide SEBI-registered investment recommendations, tax filing, credit underwriting, or automated bank transfers.
+- **Scanned / password-protected bank PDFs:** Encrypted or heavily degraded image-only PDFs are rejected cleanly (`422 OCR_EXTRACTION_FAILED`) with a prompt to upload a clearer receipt/statement or use the 1-click Sample Statement.
 
 ---
 
@@ -175,3 +248,18 @@ docker run --rm -p 8000:8000 \
 cd frontend && npm run build
 # tsc -b && vite build -> 0 errors
 ```
+
+---
+
+## Documents
+
+[System design](docs/SYSTEM_DESIGN.md) · [Financial engine](docs/FINANCIAL_ENGINE.md) · [Sarvam integration](docs/SARVAM_INTEGRATION.md) · [Threat model](docs/THREAT_MODEL.md) · [Design system](docs/DESIGN_SYSTEM.md) · [API contract](API_CONTRACT.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
+---
+
+## Licences & Attribution
+
+- **Project License:** Released under the [MIT License](LICENSE) (© 2026 Siddharth Amdal).
+- **AI Platform:** Powered by [Sarvam AI](https://www.sarvam.ai/) (`sarvamai` Python SDK, Sarvam 105B, Prism, Document AI, Saaras v4, Bulbul v4 Flash, Mayura, Dictate, Token Factory, Content Studio, Voice Agents `@sarvam/voice-agents-embed`, and Indus Cowork).
+- **Open-Source Libraries:** FastAPI, Uvicorn, SQLAlchemy, Pydantic, PyJWT, HTTPX, Pytest (`backend/requirements.txt`), React, React Router, TypeScript, Vite, Tailwind CSS, and Lucide React icons (`frontend/package.json`).
+- **Typography:** Space Grotesk, Inter, and JetBrains Mono via Google Fonts.
