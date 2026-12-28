@@ -375,3 +375,45 @@ def test_scrub_pii_helper_directly():
     assert "SBIN0001234" not in cleaned
     assert "test@domain.in" not in cleaned
     assert "user@ybl" not in cleaned
+
+
+def test_sample_statement_pii_scrub_and_ingest_regression(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    from backend.services.pii_guard import detect_pii_violations
+
+    # 1. GET /api/v1/ingest/sample-statement returns 200 OK with zero unmasked PII
+    sample_res = client.get("/api/v1/ingest/sample-statement")
+    assert sample_res.status_code == 200
+    sample_body = sample_res.json()
+    assert len(sample_body["rows"]) >= 3
+    for row in sample_body["rows"]:
+        assert detect_pii_violations(row["desc"]) == []
+
+    # 2. Sample statement lines containing dummy PAN, IFSC, and alpha-prefixed UTR (REF1234567890)
+    #    must be scrubbed cleanly (including REF1234567890) and accepted by POST /api/v1/ingest/statement
+    monkeypatch.setattr(sarvam_service, "_get_client", lambda: None)
+    raw_rows = [
+        {"date": "2026-12-25", "type": "DEBIT", "amount": 199.0, "desc": "UPI/SPOTIFY INDIA/ABCDE1234F/HDFC0001234/987654321012"},
+        {"date": "2026-12-25", "type": "DEBIT", "amount": 340.0, "desc": "UPI/SWIGGY INSTAMART/PAN ABCDE1234F/UTR 445566778899"},
+        {"date": "2026-12-25", "type": "CREDIT", "amount": 120.0, "desc": "UPI/ZOMATO REFUND/IFSC HDFC0001234/REF1234567890"},
+    ]
+    scrubbed_rows = [{**r, "desc": scrub_pii(r["desc"])} for r in raw_rows]
+    for row in scrubbed_rows:
+        assert "ABCDE1234F" not in row["desc"]
+        assert "HDFC0001234" not in row["desc"]
+        assert "1234567890" not in row["desc"]
+        assert detect_pii_violations(row["desc"]) == []
+
+    ingest_res = client.post(
+        "/api/v1/ingest/statement",
+        json={"source_label": "judge_sample_statement_redacted.csv", "rows": scrubbed_rows},
+    )
+    assert ingest_res.status_code == 201
+    ingest_body = ingest_res.json()
+    assert ingest_body["imported_count"] == 3
+    assert len(ingest_body["transactions"]) == 3
+    for txn in ingest_body["transactions"]:
+        assert "ABCDE1234F" not in (txn.get("raw_description") or "")
+        assert "HDFC0001234" not in (txn.get("raw_description") or "")
+        assert "1234567890" not in (txn.get("raw_description") or "")
