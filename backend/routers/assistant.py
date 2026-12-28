@@ -22,7 +22,12 @@ from backend.services.finance_engine import (
     compute_regret_summary,
     detect_silent_leaks,
 )
-from backend.services.sarvam_service import SUPPORTED_LANGUAGES, sarvam_service
+from backend.services.sarvam_service import (
+    DESI_MOM_SPEAKER_BY_LANG,
+    DESI_MOM_TTS_SPEAKER,
+    SUPPORTED_LANGUAGES,
+    sarvam_service,
+)
 
 router = APIRouter(prefix="/assistant", tags=["AI Financial Assistant"])
 
@@ -275,7 +280,16 @@ def assistant_spending_roast(
                 spoken, voice_id=profile.cloned_voice_id, language_code=effective_lang
             )
         else:
-            tts = sarvam_service.synthesize_speech(spoken, language_code=effective_lang)
+            speaker_override = (
+                DESI_MOM_SPEAKER_BY_LANG.get(effective_lang, DESI_MOM_TTS_SPEAKER)
+                if payload.tone == "desi_mom"
+                else None
+            )
+            tts = sarvam_service.synthesize_speech(
+                spoken,
+                language_code=effective_lang,
+                speaker=speaker_override,
+            )
         audio_base64 = tts["audio_base64"]
         audio_mime_type = tts["audio_mime_type"]
         tts_available = bool(tts["tts_available"])

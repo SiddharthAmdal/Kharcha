@@ -4,6 +4,7 @@ import { api, apiForm, apiJson, asRecord, displayText, getField, getList } from 
 import type { DashboardResponse, LeaksResponse, PurchaseAssessmentResponse, ShieldResponse } from '../api/types'
 import { useSession } from '../context/SessionContext'
 import { AudioButton, Badge, Card, Countdown, EmptyState, Eyebrow, LoadingRows, Money, Modal, ProbabilityMeter, ProgressBar, Spinner } from '../components/ui'
+import { RegretRadarPill } from '../components/RegretRadarPill'
 import { VoiceRecorder } from '../components/VoiceRecorder'
 
 function toPercent(value: unknown): number | undefined {
@@ -64,7 +65,7 @@ function normalizeLeaks(payload: unknown): LeakDisplayRow[] {
 }
 
 export default function HomePage() {
-  const { notify, setApiOnline, language, ledgerVersion, currentUser } = useSession()
+  const { notify, setApiOnline, language, ledgerVersion, bumpLedgerVersion, currentUser } = useSession()
   const [dashboard, setDashboard] = useState<unknown>(null)
   const [leaks, setLeaks] = useState<LeakDisplayRow[]>([])
   const [anomalies, setAnomalies] = useState<unknown[]>([])
@@ -178,6 +179,7 @@ export default function HomePage() {
       setRegretDraftId(null)
       setRegretNoteDraft('')
       await Promise.all([loadExpenses(), refresh()])
+      bumpLedgerVersion()
       notify({
         title: nextRegret ? 'Logged in Regret Memory' : 'Regret removed',
         message: nextRegret ? 'Kharcha will use this to warn you before future impulse buys.' : undefined,
@@ -447,6 +449,7 @@ export default function HomePage() {
         <div className="impulse-header"><div><Eyebrow icon={<Heart size={14} />}>PAUSE BEFORE THE PAY</Eyebrow><h2>Should I buy this?</h2><p>Zero judgement. Just your goals in the room.</p></div><div className="sticker-coin">₹<span>hmm?</span></div></div>
         <form className="assess-form" onSubmit={assess}>
           <label className="field-label">What caught your eye?<input className="field" value={item} onChange={(e) => setItem(e.target.value)} placeholder="Sony WH-CH520 Headphones" required={!image} /></label>
+          <RegretRadarPill input={item} />
           <div className="form-row">
             <label className="field-label">Price<input className="field rupee-input" inputMode="numeric" type="number" min="1" step="1" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="₹ 2500" required={!image} /></label>
             <label className="field-label">Category<select className="field" value={category} onChange={(e) => setCategory(e.target.value)}>

@@ -4,6 +4,7 @@ import { api, apiForm, apiJson, asRecord, displayText, getField } from '../api/c
 import type { AssistantResponse } from '../api/types'
 import { useSession } from '../context/SessionContext'
 import { AudioButton, Badge, Card, Eyebrow, Money, Spinner } from '../components/ui'
+import { RegretRadarPill } from '../components/RegretRadarPill'
 import { VoiceRecorder } from '../components/VoiceRecorder'
 
 const starters = ['Can I afford ₹3,500 sneakers?', 'Roast my Swiggy spends', 'What have I regretted?']
@@ -120,6 +121,7 @@ export default function AskPage() {
           {asking && <div className="chat-message message-assistant"><span className="message-avatar"><Bot size={15} /></span><div className="message-bubble"><Spinner label="Checking your snapshot…" /></div></div>}
         </div>
         <form className="chat-compose" onSubmit={submitQuestion}><input className="field" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Ask about your money…" /><VoiceRecorder onRecording={(file) => void ask('', file)} label="Ask by voice" maxSeconds={30} /><button className="send-button" type="submit" disabled={!question.trim() || asking} aria-label="Send question"><Send size={17} /></button></form>
+        <RegretRadarPill input={question} />
         <p className="grounding-note"><ShieldCheck size={13} /> Not a general finance oracle. Zero LLM arithmetic — every number comes from SQLite.</p>
       </Card>
 

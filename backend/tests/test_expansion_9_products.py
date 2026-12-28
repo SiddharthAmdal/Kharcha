@@ -272,6 +272,45 @@ def test_token_factory_spending_roast_and_deterministic_fallback(
     assert "2,250.00" in fb["roast"]
 
 
+def test_desi_mom_roast_uses_verified_female_bulbul_speaker(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    from typing import get_args
+    from sarvamai.types import TextToSpeechSpeaker
+    from backend.services.sarvam_service import DESI_MOM_TTS_SPEAKER
+
+    # Verify the configured Desi Mom speaker is in sarvamai's official bulbul:v4-flash speaker allowlist
+    valid_speakers = set()
+    for arg in get_args(TextToSpeechSpeaker):
+        valid_speakers.update(get_args(arg))
+    assert DESI_MOM_TTS_SPEAKER in valid_speakers
+
+    fake = _make_fake_expansion_client()
+    monkeypatch.setattr(sarvam_service, "_get_client", lambda: fake)
+
+    # 1. Desi Mom persona uses the expressive female Bulbul v4 Flash speaker
+    res_mom = client.post(
+        "/api/v1/assistant/roast",
+        json={"tone": "desi_mom", "language_code": "en-IN", "include_tts": True},
+    )
+    assert res_mom.status_code == 200
+    assert res_mom.json()["tts_available"] is True
+    mom_call = fake.text_to_speech.convert.call_args.kwargs
+    assert mom_call["model"] == "bulbul:v4-flash"
+    assert mom_call["speaker"] == DESI_MOM_TTS_SPEAKER
+
+    # 2. Other personas (e.g. strict_ca) remain untouched on the default speaker
+    fake.text_to_speech.convert.reset_mock()
+    res_ca = client.post(
+        "/api/v1/assistant/roast",
+        json={"tone": "strict_ca", "language_code": "en-IN", "include_tts": True},
+    )
+    assert res_ca.status_code == 200
+    ca_call = fake.text_to_speech.convert.call_args.kwargs
+    assert ca_call["model"] == "bulbul:v4-flash"
+    assert ca_call["speaker"] == "shubh_enhi_companion"
+
+
 def test_content_studio_voice_clone_lifecycle_and_bulbul_fallback(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ):
