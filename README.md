@@ -3,7 +3,7 @@
 **Kharcha** (*Know How All Rupees Can Help*) is a personal spending co-pilot built for Indian college students and young earners competing in the **Sarvam AI Year-End Hackathon** (*Resolution 03: Save More Money*). Instead of showing passive expense charts *after* you overspend, Kharcha intervenes **before the swipe** using 100% deterministic Python + SQLite financial math (zero LLM arithmetic), **Regret Memory**, a **48-Hour Impulse Shield**, **30/60/90-day forecasting**, and all **11/11 Sarvam AI products** wired live end-to-end—including a hands-free **Call Kharcha** voice agent with real database read/write tools and **Indus Cowork** weekly digests.
 
 [![Live Demo](https://img.shields.io/badge/Live%20App-HTTPS%20on%20Railway-0F766E?style=for-the-badge)](https://kharcha-production-8d031281.up.railway.app)
-[![Demo Video](https://img.shields.io/badge/Demo%20Video-Watch%20Walkthrough-DC2626?style=for-the-badge)](https://drive.google.com/file/d/1RCRCGMkpJfDHHlu5F-2GQIFttzfP6WGB/view?usp=drive_link)
+[![Demo Video](https://img.shields.io/badge/Demo%20Video-Watch%20Walkthrough-DC2626?style=for-the-badge)](https://www.youtube.com/watch?v=2Dei2Sb5wC4)
 [![11/11 Sarvam Products](https://img.shields.io/badge/Sarvam%20AI%20Stack-11%2F11%20Live%20Products-2563EB?style=for-the-badge)](#sarvam-ai-integration-1111-products-live)
 [![Tests](https://img.shields.io/badge/Pytest-59%2F59%20Passing-16A34A?style=for-the-badge)](#local-setup-environment-variables--verification)
 
