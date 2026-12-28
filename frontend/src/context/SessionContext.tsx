@@ -11,6 +11,7 @@ import {
   type JsonRecord,
 } from '../api/client'
 import type { LanguagesResponse } from '../api/types'
+import type { RegretRecord } from '../utils/regretRadar'
 
 export type Language = { code: string; name: string; nativeName?: string }
 export type ToastItem = { id: number; title: string; message?: string; tone: 'success' | 'error' | 'info' }
@@ -54,6 +55,7 @@ type SessionContextValue = {
   clearSessionStorage: () => void
   ledgerVersion: number
   bumpLedgerVersion: () => void
+  regretItems: RegretRecord[]
 }
 
 const fallbackLanguages: Language[] = [
@@ -117,6 +119,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>(() => loadStoredChat(DEMO_USER_ID))
   const [latestRoast, setLatestRoastState] = useState<unknown>(() => loadStoredRoast(DEMO_USER_ID))
   const [ledgerVersion, setLedgerVersion] = useState(0)
+  const [regretItems, setRegretItems] = useState<RegretRecord[]>([])
   const lastFocusSyncRef = useRef<number>(0)
 
   const notify = useCallback((toast: Omit<ToastItem, 'id'>) => {
@@ -240,6 +243,28 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => {
+    api<JsonRecord>('/insights/regrets')
+      .then((data) => {
+        const recent = getList(data, 'recent_regrets')
+        const parsed: RegretRecord[] = recent
+          .map((entry) => {
+            const r = asRecord(entry)
+            return {
+              transaction_id: r.transaction_id ? String(r.transaction_id) : undefined,
+              merchant: String(r.merchant || ''),
+              amount: Number(r.amount || 0),
+              category: r.category ? String(r.category) : undefined,
+              date: r.date ? String(r.date) : undefined,
+              note: typeof r.note === 'string' ? r.note : null,
+            }
+          })
+          .filter((item) => item.merchant && item.amount > 0)
+        setRegretItems(parsed)
+      })
+      .catch(() => setRegretItems([]))
+  }, [sessionId, ledgerVersion])
+
+  useEffect(() => {
     api<LanguagesResponse>('/languages')
       .then((data) => {
         const items = getList(data, 'languages', 'items', 'data')
@@ -293,6 +318,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       clearSessionStorage,
       ledgerVersion,
       bumpLedgerVersion,
+      regretItems,
     }),
     [
       sessionId,
@@ -312,6 +338,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       clearSessionStorage,
       ledgerVersion,
       bumpLedgerVersion,
+      regretItems,
     ],
   )
 

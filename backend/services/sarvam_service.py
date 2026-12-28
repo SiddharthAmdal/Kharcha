@@ -58,6 +58,19 @@ LANGUAGE_TTS_SPEAKER_MAP: Dict[str, str] = {
     "te-IN": "kavitha_te_conversation",
 }
 
+# Verified expressive female bulbul:v4-flash speaker for the Desi Mom roast persona
+DESI_MOM_TTS_SPEAKER = "ishita_enhi_customer_expressive"
+DESI_MOM_SPEAKER_BY_LANG: Dict[str, str] = {
+    "en-IN": DESI_MOM_TTS_SPEAKER,
+    "hi-IN": DESI_MOM_TTS_SPEAKER,
+    "bn-IN": "roopa_bn_conversational",
+    "gu-IN": "pooja_gu_conversational",
+    "kn-IN": "chaitra_kn_conversation",
+    "ml-IN": "anagha_ml_companion",
+    "mr-IN": "ishita_mr_conversational",
+    "te-IN": "kavitha_te_conversation",
+}
+
 PRISM_TYPE_CRITERIA: Dict[str, str] = {
     TransactionType.EXPENSE.value: "Regular purchase or spend on goods, food, transport, shopping, or services",
     TransactionType.INCOME.value: "Allowance, stipend, salary, pocket money, or incoming earnings credit",

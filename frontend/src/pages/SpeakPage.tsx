@@ -4,6 +4,7 @@ import { api, apiForm, apiJson, asRecord, displayText, getField, getList } from 
 import type { CashCheckinResponse, DashboardResponse, ReceiptIngestResponse, SplitLedgerResponse, SplitResponse } from '../api/types'
 import { useSession } from '../context/SessionContext'
 import { Badge, Card, EmptyState, Eyebrow, Money, Spinner } from '../components/ui'
+import { RegretRadarPill } from '../components/RegretRadarPill'
 import { VoiceRecorder } from '../components/VoiceRecorder'
 
 export default function SpeakPage() {
@@ -278,6 +279,7 @@ export default function SpeakPage() {
           <div className="voice-entry-row"><VoiceRecorder onRecording={(file) => { setCashAudio(file); notify({ title: 'Voice note ready', message: 'Tap “Hear my spend” to parse it via Saaras v4.', tone: 'info' }) }} label="Tap to speak" maxSeconds={30} /><span className="or-divider">or type it</span></div>
           {cashAudio && <div className="file-chip"><Mic2 size={14} /> {cashAudio.name}<button type="button" onClick={() => setCashAudio(null)}>×</button></div>}
           <textarea className="field textarea cash-textarea" value={cashText} onChange={(e) => setCashText(e.target.value)} placeholder="Kal shaam ko auto mein 120 gaya aur chai samosa pe 80, wallet mein 600 bacha hai…" rows={3} />
+          <RegretRadarPill input={cashText} />
           <div className="sample-chips"><button type="button" className="sample-chip" onClick={() => sampleText('Kal shaam ko auto mein 120 gaya aur chai samosa pe 80 kharch hua, abhi wallet mein 600 bacha hai')}>“Auto ₹120 + chai ₹80, wallet ₹600”</button><button type="button" className="sample-chip" onClick={() => sampleText('Auto ₹80 cash')}>“Auto ₹80 cash”</button></div>
           <button type="submit" className="button button-primary button-wide" disabled={cashBusy}>{cashBusy ? <Spinner label="Listening closely…" /> : <>Hear my spend <ArrowUpRight size={16} /></>}</button>
         </form>
