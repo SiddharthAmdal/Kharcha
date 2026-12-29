@@ -457,7 +457,7 @@ Content Studio Instant Voice Cloning (*"Future-Self / Mom Mode"*).
   - When authenticated, registers `current_user.id` in the server active-caller store with a **15-minute TTL**. When called without a JWT (Demo Mode / logout), clears the active caller back to `"kharcha_demo_user"`.
   - **200 OK:** `{ "status": "ok", "user_id": "usr_... | kharcha_demo_user" }`
 - **`DELETE /api/v1/voice-tools/active-caller`:** Clears active caller → **200 OK:** `{ "status": "ok", "user_id": "kharcha_demo_user" }`.
-- **Resolution Rule on all 5 Voice Tools below:** If `user_id` is omitted, `"auto"`, or `"kharcha_demo_user"` AND a non-expired active caller exists in `users`, the tool automatically resolves to that logged-in user's ledger; otherwise it falls back to `"kharcha_demo_user"`. Explicit non-demo `user_id` values are always honored directly.
+- **Resolution Rule on all 7 Voice Tools below:** If `user_id` is omitted, `"auto"`, or `"kharcha_demo_user"` AND a non-expired active caller exists in `users`, the tool automatically resolves to that logged-in user's ledger; otherwise it falls back to `"kharcha_demo_user"`. Explicit non-demo `user_id` values are always honored directly.
 
 ### Tool 1 (`get_user_financial_context`): `GET /api/v1/voice-tools/context`
 - **Headers:** `X-Voice-Agent-Key` (when `VOICE_AGENT_TOOLS_KEY` is set)
@@ -511,6 +511,7 @@ Content Studio Instant Voice Cloning (*"Future-Self / Mom Mode"*).
 ### Tool 4 (`log_expense`): `POST /api/v1/voice-tools/expense`
 - **Headers:** `X-Voice-Agent-Key`
 - **Request:** `{ "user_id?": "kharcha_demo_user", "amount": 200.0, "merchant": "Third Wave Coffee", "category?": "food", "payment_mode?": "upi", "note?": "Iced latte" }`
+- **Duplicate Guard:** If an identical `merchant` + `amount` was logged within the last **15 seconds**, returns the existing transaction without double-inserting.
 - **201 Created:**
 ```json
 {
@@ -520,7 +521,28 @@ Content Studio Instant Voice Cloning (*"Future-Self / Mom Mode"*).
 }
 ```
 
-### Tool 5 (`log_friend_split`): `POST /api/v1/voice-tools/split`
+### Tool 5 (`delete_expense`): `POST /api/v1/voice-tools/delete-expense`
+- **Headers:** `X-Voice-Agent-Key`
+- **Request:** `{ "user_id?": "kharcha_demo_user", "expense_id?": "txn_...", "merchant?": "Filter Coffee", "description?": "coffee", "amount?": 250.0 }` (matches the single most recent qualifying transaction for the active user).
+- **Protected-Source Guard (`403 PROTECTED_SOURCE`):** Strictly refuses deletion if the matched transaction's `source` is in `{ "statement", "receipt", "receipt_ocr", "upi_screenshot", "document_ai" }`. Returns `404 NOT_FOUND` if no matching transaction exists for the active user.
+- **200 OK:**
+```json
+{
+  "deleted": true,
+  "deleted_transaction": {
+    "id": "txn_a1b2c3d4e5",
+    "merchant": "Filter Coffee",
+    "amount": 250.0,
+    "account": "bank",
+    "category": "food_dining",
+    "source": "voice"
+  },
+  "new_safe_to_spend": 2250.0,
+  "spoken_confirmation": "Removed ₹250 at Filter Coffee from your ledger. Your updated safe to spend is ₹2,250."
+}
+```
+
+### Tool 6 (`log_friend_split`): `POST /api/v1/voice-tools/split`
 - **Headers:** `X-Voice-Agent-Key`
 - **Request:** `{ "user_id?": "kharcha_demo_user", "friend_name": "Meera", "amount": 350.0, "direction?": "owed_to_me|i_owe", "note?": "Cab share" }`
 - **201 Created:**
@@ -528,6 +550,35 @@ Content Studio Instant Voice Cloning (*"Future-Self / Mom Mode"*).
 {
   "split_id": "spl_a1b2c3d4e5",
   "spoken_confirmation": "Got it, I noted in your splits ledger that you owe Meera ₹350."
+}
+```
+
+### Tool 7 (`query_expenses`): `POST /api/v1/voice-tools/expenses`
+- **Headers:** `X-Voice-Agent-Key`
+- **Request (all fields optional):** `{ "user_id?": "kharcha_demo_user", "merchant?": "Swiggy", "category?": "food_dining", "days?": 30, "only_regrets?": false, "limit?": 15 }` (`limit` clamped between `1` and `25`; totals and breakdowns are always computed deterministically over the **full** filtered match set).
+- **200 OK:**
+```json
+{
+  "transaction_count": 2,
+  "total_spent": 800.0,
+  "category_breakdown": [{ "category": "food_dining", "total": 800.0, "count": 2 }],
+  "top_merchants": [{ "merchant": "Swiggy Instamart", "total": 480.0, "count": 1 }],
+  "transactions": [
+    {
+      "id": "txn_...",
+      "date": "2026-12-25",
+      "merchant": "Swiggy Instamart",
+      "amount": 480.0,
+      "category": "food_dining",
+      "source": "manual",
+      "is_regret": false,
+      "regret_note": null
+    }
+  ],
+  "spoken_summary": "You have 2 Swiggy expenses totaling ₹800. Your most recent was ₹480 at Swiggy Instamart on Dec 25.",
+  "categories_text": "food_dining: ₹800 (2)",
+  "top_merchants_text": "Swiggy Instamart: ₹480 (1), Swiggy: ₹320 (1)",
+  "transactions_text": "2026-12-25 Swiggy Instamart ₹480 [food_dining, manual]; 2026-12-20 Swiggy ₹320 [food_dining, manual]"
 }
 ```
 

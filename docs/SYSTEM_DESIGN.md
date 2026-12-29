@@ -31,7 +31,7 @@ flowchart TB
         ENGINE["Deterministic Finance Engine (services/finance_engine.py)"]
         SARVAM_GW["Centralized Sarvam Gateway (services/sarvam_service.py)"]
         V_PROXY["Level 1 Voice Proxy (/api/sarvam/{path:path})"]
-        V_TOOLS["5 Voice Agent Tools + Active-Caller Store (/api/v1/voice-tools/*)"]
+        V_TOOLS["7 Voice Agent Tools + Active-Caller Store (/api/v1/voice-tools/*)"]
         COWORK_API["Indus Cowork Custom API (/api/v1/cowork/weekly-digest)"]
     end
 
@@ -66,7 +66,7 @@ flowchart TB
 ## 3. Multi-Tenant Persistence & Zero-Downtime SQLite Migrations
 
 - **Configurable Volume Path:** [`backend/config.py`](../backend/config.py) resolves `DATABASE_PATH` (e.g., `/data/kharcha.db` → `sqlite:////data/kharcha.db`) with fallback to `DATABASE_URL` (`sqlite:///./kharcha.db`). [`backend/database.py`](../backend/database.py) creates parent directories automatically via `os.makedirs(..., exist_ok=True)`.
-- **Idempotent Startup Migrations:** On every boot, `init_db()` runs `Base.metadata.create_all(bind=engine)` followed by `run_idempotent_sqlite_migrations(engine)` which inspects `PRAGMA table_info(<table>)` across all 8 user-scoped tables (`user_profiles`, `fixed_commitments`, `transactions`, `savings_goals`, `purchase_assessments`, `impulse_shield_items`, `purchase_overrides`, `split_entries`) and safely issues `ALTER TABLE ... ADD COLUMN` only when columns (`user_id`, `preferred_language`, `cloned_voice_id`, `cloned_voice_name`, `boosted_goal_id`, `date_confirmed`, `is_regretted`, `regret_note`) are missing.
+- **Idempotent Startup Migrations:** On every boot, `init_db()` runs `Base.metadata.create_all(bind=engine)` followed by `run_idempotent_sqlite_migrations(engine)` which inspects `PRAGMA table_info(<table>)` across all 8 user-scoped tables (`user_profiles`, `fixed_commitments`, `transactions`, `savings_goals`, `purchase_assessments`, `impulse_shield_items`, `purchase_overrides`, `split_entries`) and safely issues `ALTER TABLE ... ADD COLUMN` only when columns (`user_id`, `preferred_language`, `cloned_voice_id`, `cloned_voice_name`, `boosted_goal_id`, `date_confirmed`, `is_regretted`, `regret_note`, `source`) are missing.
 - **Session / User Alignment:** A SQLAlchemy `before_flush` event hook (`_sync_session_and_user_ids`) keeps `session_id` and `user_id` strictly aligned on every new ORM row.
 - **Safe Auto-Seeding:** FastAPI's `lifespan` in [`backend/main.py`](../backend/main.py) seeds `kharcha_demo_user` **only** when `kharcha_demo_user` has `0` transactions. Registered users in the `users` table are never seeded with Aarav's demo transactions and are protected from `POST /api/v1/demo/reset`.
 
@@ -95,10 +95,10 @@ sequenceDiagram
     Samvaad->>FastAPI: GET /voice-tools/context (X-Voice-Agent-Key)
     FastAPI->>SQLite: Resolve active caller -> query usr_... balances & regrets
     FastAPI-->>Samvaad: Compact JSON context + briefing_summary
-    Samvaad->>FastAPI: POST /voice-tools/shield or /expense or /split
-    FastAPI->>SQLite: Persist record strictly under usr_...
-    FastAPI-->>Samvaad: Confirmation + updated safe_to_spend
-    Browser->>FastAPI: Window focus / Sync -> GET /dashboard (Bearer JWT)
+    Samvaad->>FastAPI: POST /voice-tools/shield, /expense, /delete-expense, /split, or /expenses
+    FastAPI->>SQLite: Query or persist record strictly under usr_... (blocks delete on imported rows)
+    FastAPI-->>Samvaad: Deterministic summary / confirmation + updated safe_to_spend
+    Browser->>FastAPI: 3s Active-Call Poll / Sync -> GET /dashboard (Bearer JWT)
     Note over Browser,FastAPI: Logout or 15m TTL expiry reverts active caller to kharcha_demo_user
 ```
 

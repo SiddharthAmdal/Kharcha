@@ -7,7 +7,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/SiddharthAmdal/Kharcha/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/SiddharthAmdal/Kharcha/actions/workflows/ci.yml)
 [![11/11 Sarvam Products](https://img.shields.io/badge/Sarvam%20AI%20Stack-11%2F11%20Live%20Products-2563EB?style=for-the-badge)](#sarvam-ai-integration-1111-products-live)
 [![10 Indian Languages](https://img.shields.io/badge/Languages-English%20%2B%2010%20Indian%20Languages-D97706?style=for-the-badge)](docs/SARVAM_INTEGRATION.md#2-10-indian-languages-matrix-supported_languages)
-[![Tests](https://img.shields.io/badge/Pytest-59%2F59%20Passing-16A34A?style=for-the-badge)](#local-setup-environment-variables--verification)
+[![Tests](https://img.shields.io/badge/Pytest-64%2F64%20Passing-16A34A?style=for-the-badge)](#local-setup-environment-variables--verification)
 [![License: MIT](https://img.shields.io/badge/License-MIT-6D28D9?style=for-the-badge)](LICENSE)
 
 [**Live Demo**](https://kharcha-production-8d031281.up.railway.app) · [**Demo Video**](https://www.youtube.com/watch?v=2Dei2Sb5wC4) · [**Quick Start**](#local-setup-environment-variables--verification) · [**What it cannot do yet**](#what-it-cannot-do-yet) · [**System Design**](docs/SYSTEM_DESIGN.md)
@@ -30,7 +30,7 @@
 | | |
 | :---: | :---: |
 | ![Sarvam Prism Purchase Check](docs/images/prism-purchase-check.png)<br>**Impulse Purchase Check (Sarvam Prism + Regret Memory)**<br>Calibrated `BUY / WAIT / AVOID` probabilities paired with exact past regretted buys. | ![Regret Memory & 48-Hour Impulse Shield](docs/images/regret-memory-impulse-shield.png)<br>**48-Hour Impulse Shield, Personality & Regret Ledger**<br>Lock wants for 48 hours, boost goals on resistance, and flag regretted expenses inline. |
-| ![Call Kharcha Live Voice Agent](docs/images/call-kharcha-voice.png)<br>**Call Kharcha (Sarvam Samvaad Voice Agent)**<br>Hands-free voice co-pilot routed through our same-origin proxy with 5 live DB tools. | ![Speak & Log + Udhaar Splits](docs/images/speak-log-udhar.png)<br>**Speak & Log (Saaras v4) + Udhaar Splits**<br>Hinglish voice/text logging splitting `Bank / UPI` vs `Cash` with explicit cash reconciliation. |
+| ![Call Kharcha Live Voice Agent](docs/images/call-kharcha-voice.png)<br>**Call Kharcha (Sarvam Samvaad Voice Agent)**<br>Hands-free voice co-pilot in Spotlight Mode routed through our same-origin proxy with 7 live DB tools & 3s auto-sync. | ![Speak & Log + Udhaar Splits](docs/images/speak-log-udhar.png)<br>**Speak & Log (Saaras v4) + Udhaar Splits**<br>Hinglish voice/text logging splitting `Bank / UPI` vs `Cash` with explicit cash reconciliation. |
 | ![Statement PII Guard Redaction](docs/images/statement-pii-guard.png)<br>**Local-First Statement Import & PII Guard**<br>1-click sample statement demonstrating browser-side PAN, IFSC & UTR masking before upload. | ![30/60/90-Day Forecast & Voice Clone Studio](docs/images/insights-forecast.png)<br>**Voice Clone Studio & 30/60/90-Day Forecast**<br>Future-Self/Mom voice warnings and 3-scenario deterministic goal-runway projections. |
 | ![Multilingual Ask Kharcha in Hindi](docs/images/multilingual-ui.png)<br>**10 Indian Languages (Mayura + Bulbul v4 Flash)**<br>Colloquial Hindi/regional translation and spoken audio grounded strictly in SQLite numbers. | ![Hero Dashboard Overview](docs/images/hero-dashboard.png)<br>**Safe-to-Spend Dashboard & Unusual Spikes**<br>Live Bank/UPI & Cash split, Primary Goal progress, Silent Leaks, and Anomaly Detection. |
 
@@ -74,7 +74,7 @@ flowchart LR
     Prism --> Coach --> Shield
 ```
 
-### 2. Call Kharcha Flow (Same-Origin Proxy + Active-Caller Handoff + 5 Live Voice Tools)
+### 2. Call Kharcha Flow (Same-Origin Proxy + Active-Caller Handoff + 7 Live Voice Tools)
 
 ```mermaid
 flowchart LR
@@ -82,7 +82,7 @@ flowchart LR
     Handoff["POST /api/v1/voice-tools/active-caller\n15-Min TTL Active-Caller Store"]
     Proxy["FastAPI Level 1 Proxy\n/api/sarvam/{path:path}\nServer-Side X-API-Key"]
     Samvaad["Sarvam Samvaad\nVoice Agent Runtime"]
-    Tools["5 Live Voice Tools\n/api/v1/voice-tools/*\n(context, evaluate, shield, expense, split)"]
+    Tools["7 Live Voice Tools\n/api/v1/voice-tools/*\n(context, evaluate, shield, expense, delete-expense, split, expenses)"]
     DB[("SQLite Ledger\nMulti-Tenant user_id")]
 
     Browser -->|"Register JWT user_id"| Handoff
@@ -99,11 +99,11 @@ flowchart LR
 Every rupee calculation lives in [`backend/services/finance_engine.py`](backend/services/finance_engine.py) — LLMs only coach, never calculate.
 
 - **Safe-to-Spend Engine:** Computes real spendable money (`max(0, (bank_balance + cash_balance) - reserved_commitments - emergency_reserve - pending_goal_contributions)`) plus `true_safe_to_spend_after_splits` (`max(0, safe_to_spend + total_owed_to_you - total_you_owe)`). ATM transfers and flagged duplicates are excluded from spend/income totals.
-- **Weaponized Regret Memory:** Flag any transaction via `PATCH /api/v1/transactions/{id}/regret` with a personal note (`GET /api/v1/insights/regrets`). Both **Ask Kharcha** (`POST /api/v1/purchase/evaluate`), **Roast Arena**, and **Call Kharcha** (`GET /api/v1/voice-tools/context`, `POST /api/v1/voice-tools/evaluate`) cite your exact past regretted spend when warning you about new impulse buys.
-- **48-Hour Impulse Shield:** Locks non-essential wants for 48 hours (`POST /api/v1/shield` or mid-call via voice) and lets users click **I resisted → Boost Goal** (`POST /api/v1/impulse/{id}/resist`) to redirect saved rupees directly into their top savings goal.
+- **Weaponized Regret Memory & Live Inline Regret Radar:** Flag any transaction via `PATCH /api/v1/transactions/{id}/regret` with a personal note (`GET /api/v1/insights/regrets`). Both **Ask Kharcha** (`POST /api/v1/purchase/evaluate`), **Roast Arena**, and **Call Kharcha** (`GET /api/v1/voice-tools/context`, `POST /api/v1/voice-tools/evaluate`) cite your exact past regretted spend when warning you about new impulse buys. Plus, a zero-API-call **Inline Regret Radar** ([`frontend/src/utils/regretRadar.ts`](frontend/src/utils/regretRadar.ts)) fires non-blocking warning pills *as you type* in **Ask Kharcha** or **Speak & Log** whenever an input matches past flagged regrets.
+- **48-Hour Impulse Shield & Dynamic Goal Cards:** Locks non-essential wants for 48 hours (`POST /api/v1/shield` or mid-call via voice) and lets users click **I resisted → Boost Goal** (`POST /api/v1/impulse/{id}/resist`) to redirect saved rupees directly into their top savings goal. Primary Goal cards automatically adapt their **icons and subtitles** to match the user's actual savings goal title (e.g., laptop, trip, phone, bike, emergency fund).
 - **Financial Personality & Silent Leak + Anomaly Alerts:** Deterministically classifies users into relatable Indian archetypes (*Midnight Swiggy Bandit*, *Impulse Collector*, *The Group Banker*, *Weekend Splurger*, *Silent Strategist*, *Balanced Builder*) via `GET /api/v1/insights/personality`, and flags late-night spends, recurring subscriptions, micro-spend leaks, and **Unusual Spikes & Anomalies** (`>= 2.2x` leave-one-out category median or `> 25%` of monthly budget) via `GET /api/v1/insights/leaks`.
-- **30/60/90-Day Forecast (Studio):** `GET /api/v1/insights/forecast` compares **Current Pace**, **Cut Leaks**, and **Impulse Shield + Zero Regret** across 30, 60, and 90 days with runway days, monthly savings delta, and exact `days_saved_on_goal`.
-- **Privacy-First Statement & Receipt Ingestion:** `POST /api/v1/ingest/statement` rejects raw file uploads (`400 RAW_STATEMENT_REJECTED`) and unmasked PAN/IFSC/UTR/emails (`422 PII_DETECTED`), while `POST /api/v1/ingest/receipt` processes UPI screenshots and PDF statements strictly in-memory with hardened PDF metadata filtering and a 1-click **Sample Statement (with dummy PAN/IFSC)** judge preset.
+- **30/60/90-Day Forecast, Voice Clone Teleprompter & Roast Arena Polish (Studio):** `GET /api/v1/insights/forecast` compares **Current Pace**, **Cut Leaks**, and **Impulse Shield + Zero Regret** across 30, 60, and 90 days with runway days, monthly savings delta, and exact `days_saved_on_goal`. **Voice Clone Studio** includes a built-in **"Read This Card" Teleprompter** (10–15 second **Future Me** & **Desi Mom** sample scripts with Shuffle & Copy) to guide clean consented voice recording. **Spend Roast Arena** pairs **Desi Mom** with a dedicated expressive female **Bulbul v4 Flash** voice while strictly separating persona prompts so **Strict CA** and **Brutally Honest Friend** stay cleanly in character without parental phrasing.
+- **Privacy-First Statement & Receipt Ingestion:** `POST /api/v1/ingest/statement` rejects raw file uploads (`400 RAW_STATEMENT_REJECTED`) and unmasked PAN/IFSC/UTR/emails (`422 PII_DETECTED`), while `POST /api/v1/ingest/receipt` processes UPI screenshots and PDF statements strictly in-memory with hardened PDF metadata filtering. The one-click **"Try Sample Statement (with dummy PAN/IFSC)"** preset runs in-memory PII scrubbing (masking PAN, IFSC, UTR, and account numbers) before Document AI extraction so judges can verify zero-PII ingestion safely.
 
 ---
 
@@ -112,16 +112,20 @@ Every rupee calculation lives in [`backend/services/finance_engine.py`](backend/
 ### 1. Call Kharcha — Live Samvaad Voice Agent (`@sarvam/voice-agents-embed@1.0.0`)
 Embedded via [`frontend/index.html`](frontend/index.html) and [`frontend/src/components/SarvamVoiceWidget.tsx`](frontend/src/components/SarvamVoiceWidget.tsx), routed through our same-origin Level 1 FastAPI passthrough [`backend/routers/voice_agent.py`](backend/routers/voice_agent.py) (`/api/sarvam/{path:path}`) so `SARVAM_VOICE_AGENTS_API_KEY` never reaches the browser.
 
-#### 5 Live Voice Agent Database Tools (`backend/routers/voice_tools.py`)
-All 5 tools are protected by constant-time `X-Voice-Agent-Key` authentication (open in local dev when `VOICE_AGENT_TOOLS_KEY` is unset) and operate strictly on deterministic SQLite records:
+- **Spotlight Mode & Live Auto-Sync:** The floating widget is styled in Kharcha's neo-brutalist theme (`2px solid #18181b` border + `#ff6b35` offset shadow). During an active call, Kharcha presents a centered blurred **Live Call Active · Listening & Syncing** spotlight overlay and polls `GET /api/v1/dashboard` every **3 seconds**, automatically updating balances, transactions, Impulse Shield items, and *udhaar* splits in real time with a live sync toast.
+
+#### 7 Live Voice Agent Database Tools (`backend/routers/voice_tools.py`)
+All 7 read/write tools are protected by constant-time `X-Voice-Agent-Key` authentication (open in local dev when `VOICE_AGENT_TOOLS_KEY` is unset) and operate strictly on deterministic SQLite records:
 
 | Samvaad Tool Name | Endpoint | Reads / Writes |
 | :--- | :--- | :--- |
 | `get_user_financial_context` | `GET /api/v1/voice-tools/context` | **Reads** `user_name`, `safe_to_spend`, `bank_balance`, `cash_balance`, `monthly_spent`, `top_goal_name/remaining`, pending *udhaar* totals, `active_shield_count`, `regret_total/count`, and a 1-sentence `briefing_summary` (`on_start` hook). |
 | `evaluate_purchase` | `POST /api/v1/voice-tools/evaluate` | **Reads** deterministic affordability math + Regret Memory; returns `verdict` (`BUY`/`WAIT`/`AVOID`), `safe_to_spend_after`, `goal_delay_days`, and receipt-backed `spoken_advice`. |
 | `add_to_impulse_shield` | `POST /api/v1/voice-tools/shield` | **Writes** a real 48-hour `ImpulseShieldItem` (`cooling_off`) to SQLite and returns `shield_id`, `status: "locked"`, `unlock_at`, and `spoken_confirmation`. |
-| `log_expense` | `POST /api/v1/voice-tools/expense` | **Writes** a real `Transaction` (`bank` UPI or `cash`), recalculates `safe_to_spend` immediately, and returns `transaction_id`, `new_safe_to_spend`, and `spoken_confirmation`. |
+| `log_expense` | `POST /api/v1/voice-tools/expense` | **Writes** a real `Transaction` (`bank` UPI or `cash`) with a **15-second duplicate-log guard** (prevents accidental double-logging of identical merchant + amount), recalculates `safe_to_spend` immediately, and returns `transaction_id`, `new_safe_to_spend`, and `spoken_confirmation`. |
+| `delete_expense` | `POST /api/v1/voice-tools/delete-expense` | **Deletes** a single manual or voice-logged expense (e.g., accidental duplicates) and immediately recalculates `safe_to_spend`, while strictly refusing deletion of bank-statement, receipt, or UPI-screenshot imported rows (`403 PROTECTED_SOURCE`). |
 | `log_friend_split` | `POST /api/v1/voice-tools/split` | **Writes** a real `SplitEntry` (`owed_to_me` / `i_owe`) to the user's *udhaar* ledger and returns `split_id` and `spoken_confirmation`. |
+| `query_expenses` | `POST /api/v1/voice-tools/expenses` | **Reads** the user's expense ledger with optional filters (`merchant`, `category`, `days`, `only_regrets`, `limit` clamped 1–25) and returns **100% deterministic Python-computed totals**, `category_breakdown`, `top_merchants`, flat text summaries (`categories_text`, `top_merchants_text`, `transactions_text`), and a natural `spoken_summary`. |
 
 #### Active-Caller Handoff
 When a user signs in, finishes onboarding, loads their authenticated dashboard, or clicks the **Call Kharcha** widget, the frontend calls `POST /api/v1/voice-tools/active-caller` with their JWT, registering `current_user.id` in an in-memory active-caller store with a **15-minute TTL** (while `<sarvam-widget>` also passes `user-id={currentUser.id}`). Any Samvaad tool call arriving with omitted, `"auto"`, or `"kharcha_demo_user"` `user_id` automatically resolves to that logged-in user's ledger. Clicking **Log out** (`POST /api/v1/auth/logout`) or **Reset demo** clears the active caller immediately so Demo Mode and Samvaad's Test Agent fall back cleanly to `kharcha_demo_user` (Aarav).
@@ -141,7 +145,7 @@ Centralized in [`backend/services/sarvam_service.py`](backend/services/sarvam_se
 7. **Sarvam Dictate** — keyterm-aware *"Convince Me First"* override STT seeded from SQLite goals & merchants.
 8. **Token Factory** (`glm5.3-flash`) — leak- & regret-aware Strict CA / Desi Mom / Brutally Honest spending roasts.
 9. **Content Studio (Voice Cloning)** — *"Future-Self / Mom Mode"* instant voice cloning for Impulse Shield warnings.
-10. **Sarvam Voice Agents** — live **Call Kharcha** widget + 5 DB tools + Active-Caller Handoff.
+10. **Sarvam Voice Agents** — live **Call Kharcha** Spotlight widget + 7 read/write DB tools + Active-Caller Handoff + 3s live auto-sync.
 11. **Indus Cowork** — `kharcha-weekly-spend-watch` skill + `GET /api/v1/cowork/weekly-digest`.
 
 ---
@@ -176,7 +180,7 @@ We intentionally keep scope honest and transparent:
 |  - Serves frontend/dist SPA + GET /health                         |
 |  - JWT Auth (backend/deps.py, backend/routers/auth.py)            |
 |  - Deterministic Finance Engine (finance_engine.py)               |
-|  - Active-Caller Handoff + 5 Voice Tools (voice_tools.py)         |
+|  - Active-Caller Handoff + 7 Voice Tools (voice_tools.py)         |
 |  - Level 1 Voice Agents Proxy (/api/sarvam/* -> X-API-Key)        |
 |  - Indus Cowork Custom API (/api/v1/cowork/weekly-digest)         |
 +---------------+-----------------------------------+---------------+
@@ -241,8 +245,8 @@ docker run --rm -p 8000:8000 \
 ```bash
 # Backend test suite (configured via pyproject.toml -> testpaths = ["backend/tests"])
 .venv/bin/pytest -q
-# 59 passed (finance engine, PII guard, all 11 Sarvam integrations, JWT multi-user isolation,
-#            5 voice tools, Active-Caller Handoff, regret memory, personality, anomalies, 30/60/90 forecast)
+# 64 passed (finance engine, PII guard, all 11 Sarvam integrations, JWT multi-user isolation,
+#            7 voice tools, Active-Caller Handoff, regret memory, personality, anomalies, 30/60/90 forecast)
 
 # Frontend TypeScript check + production Vite bundle
 cd frontend && npm run build
