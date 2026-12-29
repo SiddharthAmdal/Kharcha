@@ -6,6 +6,7 @@ import { useSession } from '../context/SessionContext'
 import { AudioButton, Badge, Card, Countdown, EmptyState, Eyebrow, LoadingRows, Money, Modal, ProbabilityMeter, ProgressBar, Spinner } from '../components/ui'
 import { RegretRadarPill } from '../components/RegretRadarPill'
 import { VoiceRecorder } from '../components/VoiceRecorder'
+import { getGoalIcon, getGoalSubtitle } from '../utils/goalIcon'
 
 function toPercent(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) return value <= 1 && value >= 0 ? value * 100 : value
@@ -397,11 +398,18 @@ export default function HomePage() {
       </Card>
 
       <Card className="goal-card">
-        <div className="goal-top"><Eyebrow icon={<Sparkles size={14} />}>BIG DREAM ENERGY</Eyebrow><Badge color="saffron">PRIMARY GOAL</Badge></div>
-        <div className="goal-title-row"><h2>{displayText(getField(goal, 'title', 'name', 'label'), 'Your savings goal')}</h2><span className="goal-emoji">💻</span></div>
-        <div className="goal-amounts"><Money value={savingsCurrent} /><span>of</span><Money value={savingsTarget} /></div>
-        <ProgressBar value={goalPercent} color="orange" label="Primary savings goal progress" />
-        <div className="goal-foot"><span>{goalPercent === undefined ? 'Waiting for goal progress' : `${Math.round(goalPercent)}% there`}</span><span>Chai vs. Laptop Fund</span></div>
+        {(() => {
+          const goalTitle = displayText(getField(goal, 'title', 'name', 'label'), 'Your savings goal')
+          return (
+            <>
+              <div className="goal-top"><Eyebrow icon={<Sparkles size={14} />}>BIG DREAM ENERGY</Eyebrow><Badge color="saffron">PRIMARY GOAL</Badge></div>
+              <div className="goal-title-row"><h2>{goalTitle}</h2><span className="goal-emoji" aria-hidden="true">{getGoalIcon(goalTitle)}</span></div>
+              <div className="goal-amounts"><Money value={savingsCurrent} /><span>of</span><Money value={savingsTarget} /></div>
+              <ProgressBar value={goalPercent} color="orange" label="Primary savings goal progress" />
+              <div className="goal-foot"><span>{goalPercent === undefined ? 'Waiting for goal progress' : `${Math.round(goalPercent)}% there`}</span><span>{getGoalSubtitle(goalTitle)}</span></div>
+            </>
+          )
+        })()}
       </Card>
 
       <Card className="saved-card">

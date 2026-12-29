@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { AudioLines, Check, CircleUserRound, Mic2, RotateCcw, Save, SlidersHorizontal, Sparkles, Trash2, TrendingUp, Upload } from 'lucide-react'
+import { AudioLines, Check, CircleUserRound, Copy, Mic2, RotateCcw, Save, Shuffle, SlidersHorizontal, Sparkles, Trash2, TrendingUp, Upload } from 'lucide-react'
 import { api, apiForm, apiJson, asRecord, displayText, getField, getList } from '../api/client'
 import type { DashboardResponse, SimulationResponse, VoiceCloneResponse } from '../api/types'
 import { useSession } from '../context/SessionContext'
@@ -11,9 +11,23 @@ function savedValue(key: string) {
   catch { return null }
 }
 
+const TELEPROMPTER_SCRIPTS: Record<'future_me' | 'desi_mom', string[]> = {
+  future_me: [
+    'Hey, stop for two seconds before you hit pay. Remember how badly you wanted that goal? Check your Safe-to-Spend first—your future self is literally counting on this decision.',
+    'Pause right here. You worked too hard to stay on budget this month just to blow it on a 2-minute impulse. Park it in the 48-hour shield and thank yourself later.',
+  ],
+  desi_mom: [
+    'Beta, phone rakho aur pehle ghar ka khana khao! Roz roz late-night Swiggy aur impulse shopping se savings nahi banti—paise ped pe nahi ugte!',
+    'Suno beta, har flash sale zaroori nahi hoti! Pehle apna Safe-to-Spend dekho, warna mahine ke end mein phir bolna padega ki pocket khali ho gaya.',
+  ],
+}
+
 export default function StudioPage() {
   const { notify, language, ledgerVersion } = useSession()
   const [label, setLabel] = useState('Future Me')
+  const [scriptMode, setScriptMode] = useState<'future_me' | 'desi_mom'>('future_me')
+  const [scriptIdx, setScriptIdx] = useState(0)
+  const [copiedScript, setCopiedScript] = useState(false)
   const [voiceFile, setVoiceFile] = useState<File | null>(null)
   const [voiceId, setVoiceId] = useState<string | null>(() => savedValue('kharcha.clonedVoiceId'))
   const [voiceName, setVoiceName] = useState(() => savedValue('kharcha.clonedVoiceLabel') || '')
@@ -147,6 +161,52 @@ export default function StudioPage() {
         <div className="consent-strip"><span className="consent-check"><Check size={13} /></span><span>Consent comes first. Your clip is processed in-memory only when you create the voice clone.</span></div>
         <form className="clone-form" onSubmit={cloneVoice}>
           <label className="field-label">Voice label<input className="field" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Future Siddharth or Mom" required /></label>
+          <div className="teleprompter-card">
+            <div className="teleprompter-head">
+              <strong>Sample script to read (10–15 sec)</strong>
+              <div className="teleprompter-tabs">
+                <button
+                  type="button"
+                  className={`filter-pill ${scriptMode === 'future_me' ? 'filter-pill-active' : ''}`}
+                  onClick={() => { setScriptMode('future_me'); setScriptIdx(0); setLabel('Future Me') }}
+                >
+                  Future Me
+                </button>
+                <button
+                  type="button"
+                  className={`filter-pill ${scriptMode === 'desi_mom' ? 'filter-pill-active' : ''}`}
+                  onClick={() => { setScriptMode('desi_mom'); setScriptIdx(0); setLabel('Desi Mom') }}
+                >
+                  Desi Mom
+                </button>
+              </div>
+            </div>
+            <p className="teleprompter-quote">
+              “{TELEPROMPTER_SCRIPTS[scriptMode][scriptIdx % TELEPROMPTER_SCRIPTS[scriptMode].length]}”
+            </p>
+            <div className="teleprompter-actions">
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => setScriptIdx((i) => (i + 1) % TELEPROMPTER_SCRIPTS[scriptMode].length)}
+              >
+                <Shuffle size={12} /> Shuffle line
+              </button>
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => {
+                  const txt = TELEPROMPTER_SCRIPTS[scriptMode][scriptIdx % TELEPROMPTER_SCRIPTS[scriptMode].length]
+                  void navigator.clipboard?.writeText(txt).then(() => {
+                    setCopiedScript(true)
+                    window.setTimeout(() => setCopiedScript(false), 1600)
+                  })
+                }}
+              >
+                {copiedScript ? <><Check size={12} /> Copied</> : <><Copy size={12} /> Copy</>}
+              </button>
+            </div>
+          </div>
           <div className="record-voice-row"><VoiceRecorder onRecording={(file) => { setVoiceFile(file); notify({ title: 'Voice sample ready', message: 'Review consent, then save the clone.', tone: 'info' }) }} label="Record 10–15 sec" maxSeconds={15} /><span className="or-divider">or</span><label className="button button-secondary upload-button"><Upload size={15} /> Upload clip<input type="file" accept="audio/*" onChange={(e) => setVoiceFile(e.target.files?.[0] || null)} /></label></div>
           {voiceFile && <div className="file-chip"><AudioLines size={14} />{voiceFile.name}<button type="button" onClick={() => setVoiceFile(null)}>×</button></div>}
           <label className="check-row consent-check-row"><input type="checkbox" required /><span>I have permission to use this voice recording.</span></label>

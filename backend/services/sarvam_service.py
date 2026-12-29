@@ -1963,6 +1963,40 @@ class SarvamService:
             "fallback_used": True,
         }
 
+    @staticmethod
+    def build_roast_system_prompt(tone: str = "strict_ca") -> str:
+        """
+        Build strictly separated persona prompts for the Spending Roast Arena so ONLY Desi Mom
+        uses 'beta' / parental phrasing while Strict CA stays strictly in dry Indian CA audit tone.
+        """
+        if tone == "desi_mom":
+            persona_block = (
+                "You are a caring but sharp Indian mom in Roman Hinglish calling out unnecessary spends. "
+                "You may affectionately use 'beta' and classic warm-scolding Indian mom reality-checks."
+            )
+        elif tone == "brutal_honest":
+            persona_block = (
+                "You are a brutally honest best friend and spending coach giving zero-sugarcoated financial truth "
+                "in casual peer tone. "
+                "STRICTLY FORBIDDEN: NEVER use 'beta', 'bache', 'baccha', or any parental/maternal endearments."
+            )
+        else:
+            persona_block = (
+                "You are a strict, dry, no-nonsense Indian Chartered Accountant (CA) auditing a client's monthly ledger. "
+                "Address the user by their first name or 'client' and use crisp CA audit language (receipts, cash-flow "
+                "leakage, statutory reserve, discretionary variance, fiscal discipline). "
+                "STRICTLY FORBIDDEN: NEVER use 'beta', 'bache', 'baccha', or any parental/maternal endearments."
+            )
+
+        return (
+            f"{persona_block}\n"
+            "Deliver a witty, memorable 2-3 sentence financial reality-check roast and 1 concrete cutback.\n"
+            "STRICT RULES:\n"
+            "- Use ONLY exact rupee numbers from `sql_context`. NEVER invent or recalculate numbers.\n"
+            "- Write strictly in Roman script (English or Roman Hinglish, never Devanagari).\n"
+            '- Return STRICTLY JSON: {"roast": "<2-3 sentences>", "actionable_cut": "<1 concrete action>"}.'
+        )
+
     def generate_spending_roast(
         self,
         sql_context: Dict[str, Any],
@@ -1976,20 +2010,7 @@ class SarvamService:
         if client is None:
             return self._fallback_spending_roast(sql_context, tone)
 
-        tone_persona = {
-            "strict_ca": "a strict Indian Chartered Accountant (CA) auditing a student's monthly ledger",
-            "desi_mom": "a caring but sharp Indian mom in Roman Hinglish calling out unnecessary spends",
-            "brutal_honest": "a brutally honest spending coach giving zero-sugarcoated financial truth",
-        }.get(tone, "a strict Indian Chartered Accountant")
-
-        system_prompt = (
-            f"You are {tone_persona}. Deliver a witty, memorable 2-3 sentence financial reality-check roast "
-            "and 1 concrete cutback.\n"
-            "STRICT RULES:\n"
-            "- Use ONLY exact rupee numbers from `sql_context`. NEVER invent or recalculate numbers.\n"
-            "- Write strictly in Roman script (English or Roman Hinglish, never Devanagari).\n"
-            '- Return STRICTLY JSON: {"roast": "<2-3 sentences>", "actionable_cut": "<1 concrete action>"}.'
-        )
+        system_prompt = self.build_roast_system_prompt(tone)
         try:
             resp = client.chat.completions_v2(
                 model=model,

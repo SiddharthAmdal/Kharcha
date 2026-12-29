@@ -431,3 +431,107 @@ def test_active_caller_handoff_and_expiry_fallback(
     assert expired_ctx.status_code == 200
     assert expired_ctx.json()["user_id"] == DEMO_USER_ID
     vt.clear_active_caller()
+
+
+def test_voice_delete_expense_protection_duplication_and_scoping(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    from backend.routers import voice_tools as vt
+
+    monkeypatch.delenv("VOICE_AGENT_TOOLS_KEY", raising=False)
+    vt.clear_active_caller()
+
+    user_a = _register_user(client, "vdel_a@example.com", "Dev A", bank_balance=5000, cash_balance=500, emergency_reserve=500)
+    user_b = _register_user(client, "vdel_b@example.com", "Dev B", bank_balance=4000, cash_balance=500, emergency_reserve=500)
+    uid_a = user_a["user"]["id"]
+    uid_b = user_b["user"]["id"]
+    hdr_a = {"Authorization": f"Bearer {user_a['access_token']}"}
+    hdr_b = {"Authorization": f"Bearer {user_b['access_token']}"}
+
+    # Register User A as active caller
+    assert client.post("/api/v1/voice-tools/active-caller", headers=hdr_a).status_code == 200
+
+    # 1. Log a ₹250 voice expense (safe_to_spend 5000 -> 4750)
+    first_log = client.post(
+        "/api/v1/voice-tools/expense",
+        json={"merchant": "Filter Coffee", "amount": 250.0, "category": "food", "payment_mode": "upi"},
+    )
+    assert first_log.status_code == 201
+    assert first_log.json()["duplicate_prevented"] is False
+    assert first_log.json()["new_safe_to_spend"] == 4750.0
+    voice_txn_id = first_log.json()["transaction_id"]
+
+    # 2. Immediate retry within 15s is deduplicated cleanly
+    dup_log = client.post(
+        "/api/v1/voice-tools/expense",
+        json={"merchant": "Filter Coffee", "amount": 250.0, "category": "food", "payment_mode": "upi"},
+    )
+    assert dup_log.status_code == 201
+    assert dup_log.json()["duplicate_prevented"] is True
+    assert dup_log.json()["transaction_id"] == voice_txn_id
+    assert dup_log.json()["new_safe_to_spend"] == 4750.0
+
+    # 3. Create a protected bank-statement transaction for User A
+    stmt_txn = client.post(
+        "/api/v1/transactions",
+        headers=hdr_a,
+        json={
+            "date": "2026-12-25",
+            "account": "bank",
+            "type": "expense",
+            "category": "shopping",
+            "amount": 900.0,
+            "merchant": "Amazon Imported",
+            "source": "statement",
+        },
+    )
+    assert stmt_txn.status_code == 201
+    stmt_txn_id = stmt_txn.json()["transaction"]["id"]
+
+    # Attempting to delete statement-imported expense via voice is strictly refused (403)
+    refused = client.post(
+        "/api/v1/voice-tools/delete-expense",
+        json={"merchant": "Amazon Imported", "amount": 900.0},
+    )
+    assert refused.status_code == 403
+    assert refused.json()["error"] == "PROTECTED_SOURCE"
+    assert "uploaded bank statement or UPI screenshot" in refused.json()["message"]
+
+    # 4. Cross-user scoping: switching active caller to User B cannot delete User A's voice expense
+    assert client.post("/api/v1/voice-tools/active-caller", headers=hdr_b).status_code == 200
+    cross = client.post(
+        "/api/v1/voice-tools/delete-expense",
+        json={"expense_id": voice_txn_id},
+    )
+    assert cross.status_code == 404
+
+    # 5. Switching back to User A deletes the voice expense and restores Safe-to-Spend (3850 -> 4100)
+    assert client.post("/api/v1/voice-tools/active-caller", headers=hdr_a).status_code == 200
+    deleted = client.post(
+        "/api/v1/voice-tools/delete-expense",
+        json={"merchant": "Filter Coffee", "amount": 250.0},
+    )
+    assert deleted.status_code == 200
+    body = deleted.json()
+    assert body["deleted"] is True
+    assert body["deleted_transaction"]["id"] == voice_txn_id
+    assert body["new_safe_to_spend"] == 4100.0  # 5000 - 900 (Amazon Imported)
+
+    # Confirm protected statement row still exists
+    a_items = client.get("/api/v1/transactions", headers=hdr_a).json()["items"]
+    assert any(t["id"] == stmt_txn_id for t in a_items)
+    assert not any(t["id"] == voice_txn_id for t in a_items)
+    assert uid_a != uid_b
+    vt.clear_active_caller()
+
+
+def test_roast_persona_prompts_strictly_forbid_beta_for_strict_ca_and_friend():
+    ca_prompt = sarvam_service.build_roast_system_prompt("strict_ca").lower()
+    friend_prompt = sarvam_service.build_roast_system_prompt("brutal_honest").lower()
+    mom_prompt = sarvam_service.build_roast_system_prompt("desi_mom").lower()
+
+    assert "chartered accountant" in ca_prompt
+    assert "never use 'beta'" in ca_prompt
+    assert "never use 'beta'" in friend_prompt
+    assert "indian mom" in mom_prompt
+    assert "use 'beta'" in mom_prompt

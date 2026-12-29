@@ -172,6 +172,12 @@ def run_idempotent_sqlite_migrations(target_engine: Engine) -> None:
                         "ALTER TABLE transactions ADD COLUMN regret_note TEXT"
                     )
                 )
+            if "source" not in txn_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE transactions ADD COLUMN source TEXT DEFAULT 'manual'"
+                    )
+                )
 
 
 def init_db() -> None:
