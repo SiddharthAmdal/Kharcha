@@ -38,9 +38,11 @@ function extractSnapshotSig(data: unknown): LiveSnapshotSig | null {
 export function SarvamVoiceWidget() {
   const { currentUser, bumpLedgerVersion, notify } = useSession()
   const [callActive, setCallActive] = useState(false)
+  const [attentionPulse, setAttentionPulse] = useState(false)
   const [syncEvents, setSyncEvents] = useState<string[]>([])
   const lastSigRef = useRef<LiveSnapshotSig | null>(null)
   const hostRef = useRef<HTMLDivElement | null>(null)
+  const attentionTimerRef = useRef<number | null>(null)
 
   const sessionEndpoint =
     (import.meta.env.VITE_SARVAM_SESSION_ENDPOINT as string | undefined)?.trim() || '/api/sarvam/'
@@ -100,25 +102,74 @@ export function SarvamVoiceWidget() {
     }
   }, [bumpLedgerVersion, notify])
 
-  // Style the shadow-DOM widget in Kharcha's neo-brutalist theme so it stands out cleanly
+  // Style the shadow-DOM widget in Kharcha's high-contrast neo-brutalist theme
   useEffect(() => {
     const injectShadowTheme = () => {
       const widget = hostRef.current?.querySelector('sarvam-widget') as (HTMLElement & { shadowRoot: ShadowRoot | null }) | null
       const sr = widget?.shadowRoot
       if (!sr) return false
-      if (!sr.querySelector('style[data-kharcha-widget-theme]')) {
-        const style = document.createElement('style')
+      let style = sr.querySelector('style[data-kharcha-widget-theme]') as HTMLStyleElement | null
+      if (!style) {
+        style = document.createElement('style')
         style.setAttribute('data-kharcha-widget-theme', '1')
-        style.textContent = `
-          #sarvam-widget-container button,
-          #sarvam-widget-container [role="dialog"],
-          #sarvam-widget-container > div > div {
-            border: 2px solid #18181b !important;
-            box-shadow: 4px 4px 0 #ff6b35 !important;
-          }
-        `
         sr.appendChild(style)
       }
+      style.textContent = `
+        @keyframes kharcha-ambient-pulse {
+          0%, 100% {
+            box-shadow: 6px 6px 0 #ff6b35, 0 0 0 0 rgba(255, 107, 53, 0.36);
+          }
+          50% {
+            box-shadow: 6px 6px 0 #ff6b35, 0 0 0 10px rgba(255, 107, 53, 0);
+          }
+        }
+        @keyframes kharcha-attention-bounce {
+          0%, 100% { transform: translateY(0) scale(1); }
+          20% { transform: translateY(-10px) scale(1.03); }
+          45% { transform: translateY(0) scale(1); }
+          70% { transform: translateY(-6px) scale(1.02); }
+        }
+        #sarvam-widget-container [role="dialog"],
+        #sarvam-widget-container > div > div {
+          background: #FFF7E6 !important;
+          border: 2.5px solid #18181b !important;
+          border-radius: 16px !important;
+          box-shadow: 6px 6px 0 #ff6b35 !important;
+          transition: transform 0.16s ease, box-shadow 0.16s ease !important;
+        }
+        :host(:not([data-call-active="true"])) #sarvam-widget-container > div > div {
+          animation: kharcha-ambient-pulse 2.8s ease-in-out infinite !important;
+        }
+        :host([data-attention="true"]) #sarvam-widget-container > div > div,
+        :host([data-attention="true"]) #sarvam-widget-container > div > button {
+          animation: kharcha-attention-bounce 0.75s ease-in-out 2 !important;
+          box-shadow: 6px 6px 0 #ff6b35, 0 0 0 6px rgba(255, 107, 53, 0.45) !important;
+        }
+        #sarvam-widget-container button:not([aria-label*="close" i]):not([aria-label*="collapse" i]):not([aria-label*="minimize" i]) {
+          background: #ff6b35 !important;
+          color: #ffffff !important;
+          border: 2px solid #18181b !important;
+          box-shadow: 3px 3px 0 #18181b !important;
+          font-weight: 700 !important;
+          transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease !important;
+        }
+        #sarvam-widget-container button:not([aria-label*="close" i]):not([aria-label*="collapse" i]):not([aria-label*="minimize" i]):hover {
+          background: #f25a24 !important;
+          transform: translate(-2px, -2px) !important;
+          box-shadow: 5px 5px 0 #18181b !important;
+        }
+        #sarvam-widget-container button:not([aria-label*="close" i]):not([aria-label*="collapse" i]):not([aria-label*="minimize" i]):active {
+          transform: translate(2px, 2px) !important;
+          box-shadow: none !important;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          :host(:not([data-call-active="true"])) #sarvam-widget-container > div > div,
+          :host([data-attention="true"]) #sarvam-widget-container > div > div,
+          :host([data-attention="true"]) #sarvam-widget-container > div > button {
+            animation: none !important;
+          }
+        }
+      `
       return true
     }
 
@@ -128,6 +179,48 @@ export function SarvamVoiceWidget() {
     }, 500)
     return () => window.clearInterval(timer)
   }, [activeUserId])
+
+  // Sync live state flags onto <sarvam-widget> DOM attributes without remounting
+  useEffect(() => {
+    const widget = hostRef.current?.querySelector('sarvam-widget')
+    if (!widget) return
+    widget.setAttribute('data-call-active', callActive ? 'true' : 'false')
+    widget.setAttribute('data-attention', attentionPulse ? 'true' : 'false')
+  }, [callActive, attentionPulse, activeUserId])
+
+  // Top-bar "Call Kharcha" eye-level trigger: clicks the Shadow DOM CTA or falls back to a 1.5s attention bounce
+  useEffect(() => {
+    const triggerAttention = () => {
+      setAttentionPulse(true)
+      if (attentionTimerRef.current) window.clearTimeout(attentionTimerRef.current)
+      attentionTimerRef.current = window.setTimeout(() => {
+        setAttentionPulse(false)
+      }, 1500)
+    }
+
+    const handleTrigger = () => {
+      void apiJson('/voice-tools/active-caller', {}).catch(() => { /* best-effort handoff */ })
+      const widget = hostRef.current?.querySelector('sarvam-widget') as (HTMLElement & { shadowRoot: ShadowRoot | null }) | null
+      const sr = widget?.shadowRoot
+      if (sr) {
+        const buttons = Array.from(sr.querySelectorAll('button'))
+        const primaryBtn =
+          buttons.find((btn) => /call|begin|start|kharcha|talk/i.test(btn.textContent || '')) ||
+          buttons.find((btn) => !/close|collapse|minimize/i.test(btn.getAttribute('aria-label') || ''))
+        if (primaryBtn) {
+          primaryBtn.click()
+          return
+        }
+      }
+      triggerAttention()
+    }
+
+    window.addEventListener('kharcha-trigger-call', handleTrigger)
+    return () => {
+      window.removeEventListener('kharcha-trigger-call', handleTrigger)
+      if (attentionTimerRef.current) window.clearTimeout(attentionTimerRef.current)
+    }
+  }, [])
 
   // Upstream bug in @sarvam/voice-agents-embed@1.0.0: rewrite runtime fetch URLs to our
   // same-origin server passthrough AND detect when a live call starts (without remounting widget).
@@ -252,8 +345,17 @@ export function SarvamVoiceWidget() {
       )}
       <div
         ref={hostRef}
-        className={`voice-widget-host ${callActive ? 'voice-widget-elevated' : ''}`}
+        className={`voice-widget-host ${callActive ? 'voice-widget-elevated' : ''} ${attentionPulse ? 'voice-widget-attention' : ''}`}
       >
+        {!callActive && (
+          <div
+            className={`voice-eyebrow-badge ${attentionPulse ? 'voice-eyebrow-attention' : ''}`}
+            aria-hidden="true"
+          >
+            <span className="voice-eyebrow-dot" />
+            <span>LIVE VOICE CO-PILOT · TALK NOW</span>
+          </div>
+        )}
         {createElement('sarvam-widget', {
           key: activeUserId,
           'base-url': normalizedEndpoint,
