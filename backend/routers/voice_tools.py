@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from backend.config import get_settings
 from backend.database import DEMO_USER_ID, get_db
 from backend.deps import APIError, get_current_user_id
-from backend.models import ImpulseShieldItem, SavingsGoal, SplitEntry, User, UserProfile
+from backend.models import ImpulseShieldItem, SavingsGoal, SplitEntry, Transaction, User, UserProfile
 from backend.schemas.common import AccountType, Category, TransactionSource, TransactionType, VerificationStatus
 from backend.seed import ensure_session_seeded
 from backend.services.finance_engine import (
@@ -27,6 +27,11 @@ from backend.services.finance_engine import (
 )
 
 router = APIRouter(prefix="/voice-tools", tags=["Voice Agent Tools"])
+
+PROTECTED_IMPORT_SOURCES = frozenset(
+    {"statement", "receipt", "receipt_ocr", "upi_screenshot", "document_ai"}
+)
+VOICE_DUPLICATE_WINDOW_SECONDS = 15
 
 ACTIVE_CALLER_TTL = timedelta(minutes=15)
 _ACTIVE_CALLER_LOCK = threading.Lock()
@@ -186,6 +191,31 @@ class VoiceExpenseRequest(BaseModel):
 
 class VoiceExpenseResponse(BaseModel):
     transaction_id: str
+    new_safe_to_spend: float
+    spoken_confirmation: str
+    duplicate_prevented: bool = False
+
+
+class VoiceDeleteExpenseRequest(BaseModel):
+    user_id: Optional[str] = None
+    expense_id: Optional[str] = None
+    merchant: Optional[str] = Field(default=None, max_length=160)
+    description: Optional[str] = Field(default=None, max_length=200)
+    amount: Optional[float] = Field(default=None, gt=0)
+
+
+class DeletedTransactionSummary(BaseModel):
+    id: str
+    merchant: str
+    amount: float
+    account: str
+    category: str
+    source: str
+
+
+class VoiceDeleteExpenseResponse(BaseModel):
+    deleted: bool
+    deleted_transaction: Optional[DeletedTransactionSummary] = None
     new_safe_to_spend: float
     spoken_confirmation: str
 
@@ -422,7 +452,43 @@ def voice_log_expense(
     uid = _resolve_user_id(db, payload.user_id)
     account = _normalize_account(payload.payment_mode)
     category = _normalize_category(payload.category)
-    today = datetime.now(timezone.utc).date()
+    now = datetime.now(timezone.utc)
+    today = now.date()
+    cleaned_merchant = payload.merchant.strip()
+    amt = float(payload.amount)
+
+    # 15-second duplicate guard to prevent accidental double-logging on voice retries
+    recent_cutoff = now - timedelta(seconds=VOICE_DUPLICATE_WINDOW_SECONDS)
+    recent_candidates = (
+        db.query(Transaction)
+        .filter(
+            Transaction.session_id == uid,
+            Transaction.type == TransactionType.EXPENSE.value,
+        )
+        .order_by(Transaction.created_at.desc())
+        .limit(5)
+        .all()
+    )
+    for existing in recent_candidates:
+        ex_created = existing.created_at
+        if ex_created is not None:
+            if ex_created.tzinfo is None:
+                ex_created = ex_created.replace(tzinfo=timezone.utc)
+            if (
+                ex_created >= recent_cutoff
+                and abs(float(existing.amount) - amt) < 0.01
+                and existing.merchant.strip().lower() == cleaned_merchant.lower()
+            ):
+                snap = compute_financial_snapshot(db, uid)
+                return VoiceExpenseResponse(
+                    transaction_id=existing.id,
+                    new_safe_to_spend=snap.safe_to_spend,
+                    duplicate_prevented=True,
+                    spoken_confirmation=(
+                        f"I already logged {_fmt_rupees(existing.amount)} at {existing.merchant} a moment ago, "
+                        f"so I skipped the duplicate. Your safe to spend is still {_fmt_rupees(snap.safe_to_spend)}."
+                    ),
+                )
 
     txn = record_transaction(
         db,
@@ -431,8 +497,8 @@ def voice_log_expense(
         account=account,
         txn_type=TransactionType.EXPENSE,
         category=category,
-        amount=float(payload.amount),
-        merchant=payload.merchant.strip(),
+        amount=amt,
+        merchant=cleaned_merchant,
         raw_description=payload.note.strip() if payload.note else f"Logged via Call Kharcha ({account.value})",
         verification_status=VerificationStatus.VERIFIED,
         confidence=1.0,
@@ -446,8 +512,86 @@ def voice_log_expense(
     return VoiceExpenseResponse(
         transaction_id=txn.id,
         new_safe_to_spend=snap.safe_to_spend,
+        duplicate_prevented=False,
         spoken_confirmation=(
             f"Logged {_fmt_rupees(txn.amount)} at {txn.merchant} from {mode_label}. "
+            f"Your updated safe to spend is {_fmt_rupees(snap.safe_to_spend)}."
+        ),
+    )
+
+
+@router.post("/delete-expense", response_model=VoiceDeleteExpenseResponse)
+def voice_delete_expense(
+    payload: VoiceDeleteExpenseRequest,
+    _auth: None = Depends(_verify_voice_tools_key),
+    db: Session = Depends(get_db),
+) -> VoiceDeleteExpenseResponse:
+    """
+    Voice-safe deletion of a single manually-logged or voice-logged expense for the active user.
+    Strictly refuses deletion of transactions imported from uploaded bank statements or UPI screenshots.
+    """
+    uid = _resolve_user_id(db, payload.user_id)
+
+    candidates = (
+        db.query(Transaction)
+        .filter(Transaction.session_id == uid)
+        .order_by(Transaction.created_at.desc(), Transaction.date.desc())
+        .all()
+    )
+
+    match: Optional[Transaction] = None
+    if payload.expense_id and payload.expense_id.strip():
+        target_id = payload.expense_id.strip()
+        match = next((t for t in candidates if t.id == target_id), None)
+    else:
+        needle = (payload.merchant or payload.description or "").strip().lower()
+        target_amt = float(payload.amount) if payload.amount is not None else None
+        for txn in candidates:
+            if txn.type not in (TransactionType.EXPENSE.value, TransactionType.BILL_PAYMENT.value):
+                continue
+            if target_amt is not None and abs(float(txn.amount) - target_amt) >= 0.01:
+                continue
+            if needle:
+                haystack = f"{txn.merchant or ''} {txn.raw_description or ''}".lower()
+                if needle not in haystack:
+                    continue
+            match = txn
+            break
+
+    if match is None:
+        raise APIError(
+            404,
+            "NOT_FOUND",
+            "I couldn't find a matching expense in your ledger to delete.",
+        )
+
+    src = (match.source or "manual").strip().lower()
+    if src in PROTECTED_IMPORT_SOURCES:
+        raise APIError(
+            403,
+            "PROTECTED_SOURCE",
+            "That transaction came from an uploaded bank statement or UPI screenshot, so I can't delete it. "
+            "I can only remove expenses logged manually or by voice.",
+        )
+
+    summary = DeletedTransactionSummary(
+        id=match.id,
+        merchant=match.merchant,
+        amount=round(float(match.amount), 2),
+        account=match.account,
+        category=match.category,
+        source=src,
+    )
+    db.delete(match)
+    db.commit()
+
+    snap = compute_financial_snapshot(db, uid)
+    return VoiceDeleteExpenseResponse(
+        deleted=True,
+        deleted_transaction=summary,
+        new_safe_to_spend=snap.safe_to_spend,
+        spoken_confirmation=(
+            f"Removed {_fmt_rupees(summary.amount)} at {summary.merchant} from your ledger. "
             f"Your updated safe to spend is {_fmt_rupees(snap.safe_to_spend)}."
         ),
     )
