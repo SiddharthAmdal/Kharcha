@@ -4,8 +4,9 @@ import hmac
 import os
 import threading
 import uuid
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, Query, status
 from pydantic import BaseModel, Field
@@ -629,4 +630,176 @@ def voice_log_split(
     return VoiceSplitResponse(
         split_id=split_id,
         spoken_confirmation=f"Got it, I noted in your splits ledger that {phrase}.",
+    )
+
+
+class VoiceQueryExpensesRequest(BaseModel):
+    user_id: Optional[str] = None
+    merchant: Optional[str] = None
+    category: Optional[str] = None
+    days: Optional[int] = None
+    only_regrets: Optional[bool] = False
+    limit: Optional[int] = 15
+
+
+class VoiceCategoryAggregate(BaseModel):
+    category: str
+    total: float
+    count: int
+
+
+class VoiceMerchantAggregate(BaseModel):
+    merchant: str
+    total: float
+    count: int
+
+
+class VoiceExpenseItem(BaseModel):
+    id: str
+    date: str
+    merchant: str
+    amount: float
+    category: str
+    source: str
+    is_regret: bool
+    regret_note: Optional[str] = None
+
+
+class VoiceQueryExpensesResponse(BaseModel):
+    transaction_count: int
+    total_spent: float
+    category_breakdown: List[VoiceCategoryAggregate]
+    top_merchants: List[VoiceMerchantAggregate]
+    transactions: List[VoiceExpenseItem]
+    spoken_summary: str
+
+
+@router.post("/expenses", response_model=VoiceQueryExpensesResponse)
+def voice_query_expenses(
+    payload: VoiceQueryExpensesRequest,
+    _auth: None = Depends(_verify_voice_tools_key),
+    db: Session = Depends(get_db),
+) -> VoiceQueryExpensesResponse:
+    uid = _resolve_user_id(db, payload.user_id)
+    txns = (
+        db.query(Transaction)
+        .filter(
+            Transaction.session_id == uid,
+            Transaction.is_duplicate.is_(False),
+            Transaction.type.in_(
+                [TransactionType.EXPENSE.value, TransactionType.BILL_PAYMENT.value]
+            ),
+        )
+        .order_by(Transaction.date.desc(), Transaction.created_at.desc())
+        .all()
+    )
+
+    filtered = list(txns)
+
+    if payload.days is not None and payload.days > 0:
+        cutoff = datetime.now(timezone.utc).date() - timedelta(days=payload.days)
+        filtered = [t for t in filtered if t.date >= cutoff]
+
+    if payload.only_regrets:
+        filtered = [t for t in filtered if bool(t.is_regretted)]
+
+    merchant_filter = (payload.merchant or "").strip()
+    if merchant_filter:
+        needle = merchant_filter.lower()
+        filtered = [
+            t
+            for t in filtered
+            if needle in f"{t.merchant or ''} {t.raw_description or ''}".lower()
+        ]
+
+    category_filter = (payload.category or "").strip()
+    if category_filter:
+        raw_cat = category_filter.lower()
+        norm_cat = _normalize_category(raw_cat).value
+        if norm_cat != Category.OTHER.value or raw_cat == Category.OTHER.value:
+            allowed_cats = {raw_cat, norm_cat}
+        else:
+            allowed_cats = {raw_cat}
+        filtered = [
+            t
+            for t in filtered
+            if (t.category or "").strip().lower() in allowed_cats
+        ]
+
+    transaction_count = len(filtered)
+    total_spent = round(sum(float(t.amount) for t in filtered), 2)
+
+    cat_map: dict[str, list[float]] = defaultdict(lambda: [0.0, 0])
+    merch_map: dict[str, list[float]] = defaultdict(lambda: [0.0, 0])
+    for t in filtered:
+        c = t.category or Category.OTHER.value
+        cat_map[c][0] += float(t.amount)
+        cat_map[c][1] += 1
+
+        m = (t.merchant or "Unknown").strip() or "Unknown"
+        merch_map[m][0] += float(t.amount)
+        merch_map[m][1] += 1
+
+    category_breakdown = [
+        VoiceCategoryAggregate(
+            category=cat,
+            total=round(vals[0], 2),
+            count=int(vals[1]),
+        )
+        for cat, vals in sorted(cat_map.items(), key=lambda kv: (-kv[1][0], kv[0]))
+    ]
+
+    top_merchants = [
+        VoiceMerchantAggregate(
+            merchant=merch,
+            total=round(vals[0], 2),
+            count=int(vals[1]),
+        )
+        for merch, vals in sorted(merch_map.items(), key=lambda kv: (-kv[1][0], kv[0]))[:5]
+    ]
+
+    effective_limit = max(1, min(25, payload.limit if payload.limit is not None else 15))
+    items = [
+        VoiceExpenseItem(
+            id=t.id,
+            date=t.date.isoformat(),
+            merchant=t.merchant,
+            amount=round(float(t.amount), 2),
+            category=t.category,
+            source=t.source or TransactionSource.MANUAL.value,
+            is_regret=bool(t.is_regretted),
+            regret_note=t.regret_note,
+        )
+        for t in filtered[:effective_limit]
+    ]
+
+    parts: list[str] = []
+    if payload.only_regrets:
+        parts.append("regretted")
+    if merchant_filter:
+        parts.append(merchant_filter)
+    elif category_filter:
+        parts.append(category_filter.replace("_", " "))
+    descriptor = f"{' '.join(parts)} " if parts else ""
+    days_suffix = f" in the last {payload.days} days" if (payload.days is not None and payload.days > 0) else ""
+
+    if transaction_count == 0:
+        spoken_summary = f"You have no {descriptor}expenses logged{days_suffix}."
+    else:
+        noun = "expense" if transaction_count == 1 else "expenses"
+        latest = filtered[0]
+        latest_date = latest.date.strftime("%b %d")
+        spoken_summary = (
+            f"You have {transaction_count} {descriptor}{noun}{days_suffix} totaling "
+            f"{_fmt_rupees(total_spent)}. Your most recent was "
+            f"{_fmt_rupees(float(latest.amount))} at {latest.merchant} on {latest_date}."
+        )
+
+    return VoiceQueryExpensesResponse(
+        transaction_count=transaction_count,
+        total_spent=total_spent,
+        category_breakdown=category_breakdown,
+        top_merchants=top_merchants,
+        transactions=items,
+        spoken_summary=spoken_summary,
     )

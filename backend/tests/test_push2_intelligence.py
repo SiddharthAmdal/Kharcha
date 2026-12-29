@@ -535,3 +535,97 @@ def test_roast_persona_prompts_strictly_forbid_beta_for_strict_ca_and_friend():
     assert "never use 'beta'" in friend_prompt
     assert "indian mom" in mom_prompt
     assert "use 'beta'" in mom_prompt
+
+
+def test_voice_query_expenses_filters_aggregates_and_isolation(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    from backend.routers import voice_tools as vt
+
+    monkeypatch.delenv("VOICE_AGENT_TOOLS_KEY", raising=False)
+    vt.clear_active_caller()
+
+    user_a = _register_user(client, "vquery_a@example.com", "Query A", bank_balance=10000, cash_balance=1000, emergency_reserve=1000)
+    user_b = _register_user(client, "vquery_b@example.com", "Query B", bank_balance=8000, cash_balance=500, emergency_reserve=500)
+    hdr_a = {"Authorization": f"Bearer {user_a['access_token']}"}
+    hdr_b = {"Authorization": f"Bearer {user_b['access_token']}"}
+
+    # Seed 4 distinct expenses for User A across merchants and categories
+    t1 = client.post(
+        "/api/v1/transactions",
+        headers=hdr_a,
+        json={"date": "2026-12-20", "account": "bank", "type": "expense", "category": "food_dining", "amount": 320.0, "merchant": "Swiggy"},
+    ).json()["transaction"]["id"]
+    t2 = client.post(
+        "/api/v1/transactions",
+        headers=hdr_a,
+        json={"date": "2026-12-25", "account": "bank", "type": "expense", "category": "food_dining", "amount": 480.0, "merchant": "Swiggy Instamart"},
+    ).json()["transaction"]["id"]
+    t3 = client.post(
+        "/api/v1/transactions",
+        headers=hdr_a,
+        json={"date": "2026-12-27", "account": "bank", "type": "expense", "category": "shopping", "amount": 1500.0, "merchant": "Myntra"},
+    ).json()["transaction"]["id"]
+    t4 = client.post(
+        "/api/v1/transactions",
+        headers=hdr_a,
+        json={"date": "2026-12-28", "account": "cash", "type": "expense", "category": "transport", "amount": 120.0, "merchant": "Rapido"},
+    ).json()["transaction"]["id"]
+    assert all([t1, t2, t3, t4])
+
+    # Flag Myntra as regretted
+    reg = client.patch(
+        f"/api/v1/transactions/{t3}/regret",
+        headers=hdr_a,
+        json={"is_regretted": True, "regret_note": "Impulse sneakers"},
+    )
+    assert reg.status_code == 200
+
+    # Set User A as active caller
+    assert client.post("/api/v1/voice-tools/active-caller", headers=hdr_a).status_code == 200
+
+    # 1. Unfiltered query with limit=2: totals MUST reflect all 4 expenses (2420), transactions capped at 2
+    res_all = client.post("/api/v1/voice-tools/expenses", json={"limit": 2})
+    assert res_all.status_code == 200
+    body_all = res_all.json()
+    assert body_all["transaction_count"] == 4
+    assert body_all["total_spent"] == 2420.0
+    assert len(body_all["transactions"]) == 2
+    assert body_all["category_breakdown"][0] == {"category": "shopping", "total": 1500.0, "count": 1}
+    assert body_all["category_breakdown"][1] == {"category": "food_dining", "total": 800.0, "count": 2}
+    assert body_all["top_merchants"][0]["merchant"] == "Myntra"
+    assert "4 expenses" in body_all["spoken_summary"]
+
+    # 2. Filter by merchant substring ("swiggy")
+    res_swiggy = client.post("/api/v1/voice-tools/expenses", json={"merchant": "swiggy"})
+    assert res_swiggy.status_code == 200
+    body_swiggy = res_swiggy.json()
+    assert body_swiggy["transaction_count"] == 2
+    assert body_swiggy["total_spent"] == 800.0
+    assert "swiggy" in body_swiggy["spoken_summary"].lower()
+
+    # 3. Filter by category ("food_dining")
+    res_food = client.post("/api/v1/voice-tools/expenses", json={"category": "food_dining"})
+    assert res_food.status_code == 200
+    assert res_food.json()["transaction_count"] == 2
+    assert res_food.json()["total_spent"] == 800.0
+
+    # 4. Filter by only_regrets=True
+    res_regrets = client.post("/api/v1/voice-tools/expenses", json={"only_regrets": True})
+    assert res_regrets.status_code == 200
+    body_regrets = res_regrets.json()
+    assert body_regrets["transaction_count"] == 1
+    assert body_regrets["total_spent"] == 1500.0
+    assert body_regrets["transactions"][0]["id"] == t3
+    assert body_regrets["transactions"][0]["is_regret"] is True
+    assert body_regrets["transactions"][0]["regret_note"] == "Impulse sneakers"
+
+    # 5. Active-Caller Handoff isolation: switch active caller to User B (has 0 expenses)
+    assert client.post("/api/v1/voice-tools/active-caller", headers=hdr_b).status_code == 200
+    res_b = client.post("/api/v1/voice-tools/expenses", json={})
+    assert res_b.status_code == 200
+    assert res_b.json()["transaction_count"] == 0
+    assert res_b.json()["total_spent"] == 0.0
+    assert res_b.json()["transactions"] == []
+
+    vt.clear_active_caller()
