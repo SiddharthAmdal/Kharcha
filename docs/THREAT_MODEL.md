@@ -32,6 +32,7 @@ This document details Kharcha's security boundaries, credential isolation, multi
 - **Active-Caller Handoff Boundaries (`backend/routers/voice_tools.py`):**
   - `POST /api/v1/voice-tools/active-caller` requires a valid Bearer JWT to register a non-demo `user_id` and automatically expires after **15 minutes**.
   - Before resolving an active caller, `_resolve_user_id` verifies the `user_id` exists in the `users` table. Logging out (`POST /api/v1/auth/logout`) or resetting demo immediately clears the active caller back to `kharcha_demo_user`.
+- **Voice Deletion Source Protection (`POST /api/v1/voice-tools/delete-expense`):** Voice deletion is strictly scoped to the active user and only allows removing `manual`, `voice`, `dictate`, or `app` entries. Any transaction imported from a bank statement, receipt, or UPI screenshot (`statement`, `receipt`, `receipt_ocr`, `upi_screenshot`, `document_ai`) is rejected with `403 PROTECTED_SOURCE`. `POST /api/v1/voice-tools/expense` also enforces a 15-second duplicate-log guard on identical merchant + amount.
 
 ---
 
