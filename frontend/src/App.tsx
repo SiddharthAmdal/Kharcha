@@ -101,6 +101,10 @@ function Layout() {
     notify({ title: 'Synced live ledger', message: 'Pulled latest balances, shield items, and splits.', tone: 'info' })
   }
 
+  const triggerCallKharcha = () => {
+    window.dispatchEvent(new CustomEvent('kharcha-trigger-call'))
+  }
+
   const briefRecord = asRecord(brief)
   const digest = getField(briefRecord, 'digest_payload', 'digest', 'summary')
   const script = getField(briefRecord, 'script', 'grounded_script', 'spoken_script', 'text')
@@ -137,6 +141,7 @@ function Layout() {
           </>
         )}
         <label className="language-picker" aria-label="Choose language"><Languages size={15} /><select value={language} onChange={chooseLanguage}>{languages.map((item) => <option key={item.code} value={item.code}>{item.nativeName && item.nativeName !== item.name ? `${item.name} · ${item.nativeName}` : item.name}</option>)}</select><ChevronDown size={13} /></label>
+        <button type="button" className="button call-topbar-btn" onClick={triggerCallKharcha} title="Talk to Call Kharcha voice co-pilot"><span aria-hidden="true">📞</span><span>Call Kharcha</span></button>
         <button className="button button-secondary briefing-button" onClick={() => void openBriefing()}><BookOpenText size={15} /><span>Play weekly brief</span></button>
         <button type="button" className="reset-button sync-button" onClick={handleManualSync} title="Refresh live ledger (syncs Call Kharcha updates)"><RefreshCw size={14} /><span>Sync</span></button>
         {!currentUser && (
