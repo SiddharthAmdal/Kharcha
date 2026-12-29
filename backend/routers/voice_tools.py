@@ -672,6 +672,9 @@ class VoiceQueryExpensesResponse(BaseModel):
     top_merchants: List[VoiceMerchantAggregate]
     transactions: List[VoiceExpenseItem]
     spoken_summary: str
+    categories_text: str
+    top_merchants_text: str
+    transactions_text: str
 
 
 @router.post("/expenses", response_model=VoiceQueryExpensesResponse)
@@ -795,6 +798,35 @@ def voice_query_expenses(
             f"{_fmt_rupees(float(latest.amount))} at {latest.merchant} on {latest_date}."
         )
 
+    categories_text = (
+        ", ".join(
+            f"{c.category}: {_fmt_rupees(c.total)} ({c.count})"
+            for c in category_breakdown
+        )
+        if category_breakdown
+        else "None"
+    )
+    top_merchants_text = (
+        ", ".join(
+            f"{m.merchant}: {_fmt_rupees(m.total)} ({m.count})"
+            for m in top_merchants
+        )
+        if top_merchants
+        else "None"
+    )
+    if items:
+        txn_parts: list[str] = []
+        for item in items:
+            tags = [item.category, item.source]
+            if item.is_regret:
+                tags.append(f"REGRET: {item.regret_note}" if item.regret_note else "REGRET")
+            txn_parts.append(
+                f"{item.date} {item.merchant} {_fmt_rupees(item.amount)} [{', '.join(tags)}]"
+            )
+        transactions_text = "; ".join(txn_parts)
+    else:
+        transactions_text = "No matching transactions."
+
     return VoiceQueryExpensesResponse(
         transaction_count=transaction_count,
         total_spent=total_spent,
@@ -802,4 +834,7 @@ def voice_query_expenses(
         top_merchants=top_merchants,
         transactions=items,
         spoken_summary=spoken_summary,
+        categories_text=categories_text,
+        top_merchants_text=top_merchants_text,
+        transactions_text=transactions_text,
     )

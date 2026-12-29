@@ -595,6 +595,13 @@ def test_voice_query_expenses_filters_aggregates_and_isolation(
     assert body_all["category_breakdown"][1] == {"category": "food_dining", "total": 800.0, "count": 2}
     assert body_all["top_merchants"][0]["merchant"] == "Myntra"
     assert "4 expenses" in body_all["spoken_summary"]
+    assert isinstance(body_all["categories_text"], str) and len(body_all["categories_text"]) > 0
+    assert "shopping: ₹1,500 (1)" in body_all["categories_text"]
+    assert isinstance(body_all["top_merchants_text"], str) and len(body_all["top_merchants_text"]) > 0
+    assert "Myntra: ₹1,500 (1)" in body_all["top_merchants_text"]
+    assert isinstance(body_all["transactions_text"], str) and len(body_all["transactions_text"]) > 0
+    assert "Myntra ₹1,500" in body_all["transactions_text"]
+    assert "REGRET: Impulse sneakers" in body_all["transactions_text"]
 
     # 2. Filter by merchant substring ("swiggy")
     res_swiggy = client.post("/api/v1/voice-tools/expenses", json={"merchant": "swiggy"})
@@ -627,5 +634,8 @@ def test_voice_query_expenses_filters_aggregates_and_isolation(
     assert res_b.json()["transaction_count"] == 0
     assert res_b.json()["total_spent"] == 0.0
     assert res_b.json()["transactions"] == []
+    assert res_b.json()["categories_text"] == "None"
+    assert res_b.json()["top_merchants_text"] == "None"
+    assert res_b.json()["transactions_text"] == "No matching transactions."
 
     vt.clear_active_caller()
